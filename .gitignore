@@ -19,3 +19,9 @@ local.properties
 
 # Configuraciones locales de Android Studio
 /.idea/
+
+# Respaldos locales InvernaderoIoT
+*.bak
+*.bak_*
+*.backup
+*.tmp
