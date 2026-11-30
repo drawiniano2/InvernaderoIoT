@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 
 import android.os.Bundle
@@ -19,6 +21,8 @@ import androidx.activity.compose.setContent
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
@@ -77,6 +81,9 @@ import kotlinx.coroutines.delay
 // =====================================================
 // CONFIGURACION DE FIREBASE
 // =====================================================
+
+// V7.32.64 - Serializacion de persistencia entre sesiones.
+private val mutexPersistenciaBluetooth = Mutex()
 
 private const val FIREBASE_DATABASE_URL =
     "https://invernaderoiot-1f128-default-rtdb.firebaseio.com"
@@ -160,6 +167,8 @@ class MainActivity : ComponentActivity() {
 // Estado presionado: color solido.
 // =====================================================
 
+// V7.32.74 - BOTON INSTITUCIONAL PETCARE
+
 @Composable
 fun BotonColorAnimado(
     texto: String,
@@ -167,7 +176,8 @@ fun BotonColorAnimado(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     compacto: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    seleccionado: Boolean? = null
 ) {
 
     val interaccion = remember {
@@ -175,40 +185,71 @@ fun BotonColorAnimado(
     }
 
     val presionado by
-    interaccion.collectIsPressedAsState()
+        interaccion.collectIsPressedAsState()
+
+    // V7.32.74 - VARIANTE SELECTOR PETCARE
+    val pulsacionActiva = enabled && presionado
+
+    val colorBase = if (seleccionado != null) {
+        if (seleccionado) AZUL else Color(0xFFE9EEF5)
+    } else if (color == VERDE) {
+        Color(0xFF11796F)
+    } else {
+        color
+    }
 
     val fondo by animateColorAsState(
-        targetValue =
-            if (presionado) {
-                color
-            } else {
-                color.copy(alpha = 0.12f)
-            },
-        animationSpec = tween(180),
-        label = "fondoBoton"
+        targetValue = when {
+            !enabled -> Color(0xFFE1E4E9)
+
+            pulsacionActiva -> Color(
+                red = colorBase.red * 0.78f,
+                green = colorBase.green * 0.78f,
+                blue = colorBase.blue * 0.78f,
+                alpha = colorBase.alpha
+            )
+
+            else -> colorBase
+        },
+        animationSpec = tween(150),
+        label = "fondoBotonPetCare"
     )
 
-    val textoColor by animateColorAsState(
+    val textoColor = when {
+        !enabled -> Color(0xFF606975)
+        seleccionado == false -> AZUL
+        seleccionado == true -> Color.White
+        color == AMARILLO -> AZUL
+        else -> Color.White
+    }
+
+    val escala by animateFloatAsState(
         targetValue =
-            if (presionado) {
-                Color.White
-            } else {
-                color
-            },
-        animationSpec = tween(180),
-        label = "textoBoton"
+            if (pulsacionActiva) 0.97f else 1f,
+        animationSpec = tween(150),
+        label = "escalaBotonPetCare"
     )
 
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .graphicsLayer {
+                scaleX = escala
+                scaleY = escala
+            },
+
         interactionSource = interaccion,
+
         shape = RoundedCornerShape(12.dp),
 
         contentPadding = PaddingValues(
             horizontal =
-                if (compacto) 12.dp else 16.dp,
+                if (seleccionado != null) 2.dp
+                else if (compacto) 12.dp else 16.dp,
+
             vertical =
                 if (compacto) 8.dp else 12.dp
         ),
@@ -216,21 +257,28 @@ fun BotonColorAnimado(
         colors = ButtonDefaults.buttonColors(
             containerColor = fondo,
             contentColor = textoColor,
+
             disabledContainerColor =
-                color.copy(alpha = 0.08f),
+                Color(0xFFE1E4E9),
+
             disabledContentColor =
-                color.copy(alpha = 0.5f)
+                Color(0xFF606975)
         ),
 
         elevation = ButtonDefaults.buttonElevation(
-            defaultElevation = 0.dp,
-            pressedElevation = 2.dp
+            defaultElevation = 3.dp,
+            pressedElevation = 1.dp,
+            focusedElevation = 3.dp,
+            hoveredElevation = 4.dp,
+            disabledElevation = 0.dp
         )
     ) {
 
         Text(
-            texto,
-            fontWeight = FontWeight.Bold,
+            text = texto,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+
             style =
                 if (compacto) {
                     MaterialTheme.typography.labelMedium
@@ -637,38 +685,18 @@ fun PantallaLogin(
         contexto.getSharedPreferences("seguridad_login", Context.MODE_PRIVATE)
     }
     val maxIntentos = 5
-    val duracionBloqueo = 30L * 60L * 1000L
     var intentosFallidos by remember {
-        mutableIntStateOf(preferencias.getInt("intentos_fallidos", 0))
-    }
-    var bloqueoHasta by remember {
-        mutableLongStateOf(preferencias.getLong("bloqueo_hasta", 0L))
-    }
-    var ahora by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    LaunchedEffect(bloqueoHasta) {
-        while (bloqueoHasta > 0L) {
-            ahora = System.currentTimeMillis()
-            if (ahora >= bloqueoHasta) {
-                bloqueoHasta = 0L
-                intentosFallidos = 0
-                preferencias.edit()
-                    .putLong("bloqueo_hasta", 0L)
-                    .putInt("intentos_fallidos", 0)
-                    .apply()
-                break
-            }
-            delay(1000L)
-        }
+        mutableIntStateOf(
+            preferencias.getInt("intentos_fallidos", 0)
+        )
     }
 
-    val bloqueado = bloqueoHasta > ahora
-    val segundosRestantes = if (bloqueado) {
-        (bloqueoHasta - ahora + 999L) / 1000L
-    } else 0L
-    val tiempoRestante = "%02d:%02d".format(
-        segundosRestantes / 60L, segundosRestantes % 60L
-    )
+    var bloqueado by remember {
+        mutableStateOf(
+            preferencias.getBoolean("bloqueo_permanente", false) ||
+                preferencias.getInt("intentos_fallidos", 0) >= maxIntentos
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize()
@@ -888,9 +916,8 @@ fun PantallaLogin(
                         .height(50.dp),
                     enabled = !cargando && !bloqueado,
                     onClick = {
-                        ahora = System.currentTimeMillis()
-                        if (bloqueoHasta > ahora) {
-                            mensaje = "Acceso bloqueado. Espera $tiempoRestante."
+                        if (bloqueado) {
+                            mensaje = "Acceso bloqueado. Contacta al administrador."
                         } else if (
                             correo.isBlank() ||
                             contrasena.isBlank()
@@ -909,10 +936,10 @@ fun PantallaLogin(
 
                                 if (tarea.isSuccessful) {
                                     intentosFallidos = 0
-                                    bloqueoHasta = 0L
+                                    bloqueado = false
                                     preferencias.edit()
                                         .putInt("intentos_fallidos", 0)
-                                        .putLong("bloqueo_hasta", 0L)
+                                        .putBoolean("bloqueo_permanente", false).remove("bloqueo_hasta")
                                         .apply()
                                     contrasena = ""
                                     onLoginCorrecto()
@@ -930,13 +957,12 @@ fun PantallaLogin(
                                     if (falloCredenciales) {
                                         intentosFallidos += 1
                                         if (intentosFallidos >= maxIntentos) {
-                                            bloqueoHasta = System.currentTimeMillis() + duracionBloqueo
-                                            ahora = System.currentTimeMillis()
+                                            bloqueado = true
                                             preferencias.edit()
                                                 .putInt("intentos_fallidos", intentosFallidos)
-                                                .putLong("bloqueo_hasta", bloqueoHasta)
+                                                .putBoolean("bloqueo_permanente", true).remove("bloqueo_hasta")
                                                 .apply()
-                                            mensaje = "Acceso bloqueado por 30 minutos tras 5 intentos fallidos."
+                                            mensaje = "Acceso bloqueado tras 5 intentos fallidos. Contacta al administrador."
                                         } else {
                                             preferencias.edit()
                                                 .putInt("intentos_fallidos", intentosFallidos)
@@ -969,7 +995,198 @@ fun PantallaLogin(
 
                 if (bloqueado) {
                     Spacer(Modifier.height(12.dp))
-                    Aviso("Inicio de sesión bloqueado. Tiempo restante: $tiempoRestante", ROJO)
+                    Aviso("Acceso bloqueado. Requiere desbloqueo administrativo.", ROJO)
+
+                    var correoAdmin by remember { mutableStateOf("") }
+                    var claveAdmin by remember { mutableStateOf("") }
+                    var mostrarClaveAdmin by remember { mutableStateOf(false) }
+                    var verificandoAdmin by remember { mutableStateOf(false) }
+                    var mensajeAdmin by remember { mutableStateOf("") }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Text(
+                        "DESBLOQUEO ADMINISTRATIVO",
+                        color = AZUL,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = correoAdmin,
+                        onValueChange = {
+                            correoAdmin = it
+                            mensajeAdmin = ""
+                        },
+                        label = { Text("Correo del administrador") },
+                        singleLine = true,
+                        enabled = !verificandoAdmin,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = claveAdmin,
+                        onValueChange = {
+                            claveAdmin = it
+                            mensajeAdmin = ""
+                        },
+                        label = { Text("Contraseña del administrador") },
+                        singleLine = true,
+                        enabled = !verificandoAdmin,
+                        visualTransformation =
+                            if (mostrarClaveAdmin)
+                                VisualTransformation.None
+                            else
+                                PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password
+                        ),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    mostrarClaveAdmin = !mostrarClaveAdmin
+                                }
+                            ) {
+                                Icon(
+                                    imageVector =
+                                        if (mostrarClaveAdmin)
+                                            Icons.Filled.VisibilityOff
+                                        else
+                                            Icons.Filled.Visibility,
+                                    contentDescription =
+                                        "Mostrar u ocultar contraseña"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    BotonColorAnimado(
+                        texto = "DESBLOQUEAR ACCESO",
+                        color = VERDE,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !verificandoAdmin &&
+                            correoAdmin.isNotBlank() &&
+                            claveAdmin.isNotBlank(),
+                        onClick = {
+                            verificandoAdmin = true
+                            mensajeAdmin = ""
+
+                            try {
+                                val appPrincipal =
+                                    com.google.firebase.FirebaseApp.getInstance()
+
+                                val appAdmin =
+                                    com.google.firebase.FirebaseApp.initializeApp(
+                                        contexto.applicationContext,
+                                        appPrincipal.options,
+                                        "desbloqueo_" + java.util.UUID.randomUUID().toString()
+                                    )
+
+                                val authAdmin =
+                                    FirebaseAuth.getInstance(appAdmin)
+
+                                fun finalizarVerificacion(
+                                    autorizado: Boolean
+                                ) {
+                                    authAdmin.signOut()
+                                    appAdmin.delete()
+
+                                    claveAdmin = ""
+                                    verificandoAdmin = false
+
+                                    if (autorizado) {
+                                        val guardado = preferencias.edit()
+                                            .putInt("intentos_fallidos", 0)
+                                            .putBoolean("bloqueo_permanente", false)
+                                            .remove("bloqueo_hasta")
+                                            .commit()
+
+                                        if (guardado) {
+                                            intentosFallidos = 0
+                                            bloqueado = false
+                                            correo = ""
+                                            contrasena = ""
+                                            mensaje = ""
+                                        } else {
+                                            mensajeAdmin =
+                                                "No se pudo guardar el desbloqueo."
+                                        }
+                                    } else {
+                                        mensajeAdmin =
+                                            "No se pudo autorizar el desbloqueo."
+                                    }
+                                }
+
+                                authAdmin.signInWithEmailAndPassword(
+                                    correoAdmin.trim(),
+                                    claveAdmin
+                                ).addOnCompleteListener { tareaAdmin ->
+
+                                    val uidAdmin =
+                                        if (tareaAdmin.isSuccessful)
+                                            tareaAdmin.result?.user?.uid
+                                        else null
+
+                                    if (!tareaAdmin.isSuccessful ||
+                                        uidAdmin.isNullOrBlank()
+                                    ) {
+                                        finalizarVerificacion(false)
+                                    } else {
+                                        try {
+                                            FirebaseDatabase.getInstance(
+                                                appAdmin,
+                                                FIREBASE_DATABASE_URL
+                                            ).reference
+                                                .child("usuarios")
+                                                .child(uidAdmin)
+                                                .get()
+                                                .addOnCompleteListener { consulta ->
+
+                                                    val autorizado =
+                                                        consulta.isSuccessful &&
+                                                        consulta.result
+                                                            ?.child("activo")
+                                                            ?.getValue(Boolean::class.java) == true &&
+                                                        consulta.result
+                                                            ?.child("rol")
+                                                            ?.getValue(String::class.java) == "administrador"
+
+                                                    finalizarVerificacion(autorizado)
+                                                }
+                                        } catch (error: Exception) {
+                                            finalizarVerificacion(false)
+                                        }
+                                    }
+                                }
+                            } catch (error: Exception) {
+                                verificandoAdmin = false
+                                claveAdmin = ""
+                                mensajeAdmin =
+                                    "No se pudo verificar al administrador."
+                            }
+                        }
+                    )
+
+                    if (verificandoAdmin) {
+                        Spacer(Modifier.height(10.dp))
+                        CircularProgressIndicator(color = VERDE)
+                    }
+
+                    if (mensajeAdmin.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Aviso(mensajeAdmin, ROJO)
+                    }
                 }
 
                 if (cargando) {
@@ -1651,6 +1868,319 @@ fun PantallaInicio(
         BluetoothManager(contextoBluetooth)
     }
 
+    // =================================================
+    // V7.32.43 - INTEGRACION HIBRIDA INICIAL
+    // WiFi principal / Bluetooth alternativo
+    // =================================================
+
+    val authHibrida = remember {
+        FirebaseAuth.getInstance()
+    }
+
+    val gestorWifi = remember(database, authHibrida) {
+        WifiManagerIoT.obtenerInstancia(
+            database = database,
+            auth = authHibrida,
+            context = contextoBluetooth.applicationContext
+        )
+    }
+
+    val gestorHibrido = remember(
+        gestorBluetooth,
+        gestorWifi,
+        authHibrida
+    ) {
+        GestorComunicacionHibrida(
+            bluetooth = gestorBluetooth,
+            wifi = gestorWifi,
+            auth = authHibrida
+        )
+    }
+
+    // =================================================
+    // V7.32.44 - CICLO DE SESION WIFI
+    // Supervision pasiva sin control de actuadores
+    // =================================================
+
+    // V7.32.45 - VINCULACION PASIVA ESP32
+    val dispositivoWifiId = "esp32_invernadero_01"
+
+    var telemetriaWifiRecibida by remember(
+        uidActual,
+        rol,
+        dispositivoWifiId
+    ) {
+        mutableStateOf<ProtocoloWifiIoT.Telemetria?>(null)
+    }
+
+    // =================================================
+    // V7.32.69 - ESTADOS INDEPENDIENTES DE ORDENES WIFI
+    // =================================================
+
+    var comandoActuadorWifiId by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf<Long?>(null)
+    }
+
+    var actuadorWifiSolicitado by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf<ProtocoloWifiIoT.Actuador?>(null)
+    }
+
+    var valorActuadorWifiSolicitado by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf<Int?>(null)
+    }
+
+    var publicacionWifiEnCurso by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf(false)
+    }
+
+    var comandoWifiPublicado by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf(false)
+    }
+
+    var confirmacionActuadorWifi by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf<ProtocoloWifiIoT.Confirmacion?>(null)
+    }
+
+    var errorActuadorWifi by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf<String?>(null)
+    }
+
+    var conexionWifiSupervisada by remember(uidActual, rol) {
+        mutableStateOf(false)
+    }
+
+    DisposableEffect(gestorWifi, authHibrida, uidActual, rol) {
+
+        var efectoVigente = true
+
+        conexionWifiSupervisada = false
+        telemetriaWifiRecibida = null
+
+        val sesionAutorizada =
+            uidActual.isNotBlank() &&
+                authHibrida.currentUser?.uid == uidActual &&
+                rol in ROLES_PERMITIDOS
+
+        val sesionIniciada =
+            sesionAutorizada &&
+                gestorWifi.iniciarSesionWifi(uidActual) {
+
+                    if (
+                        efectoVigente &&
+                        authHibrida.currentUser?.uid == uidActual
+                    ) {
+                        conexionWifiSupervisada = false
+                        telemetriaWifiRecibida = null
+
+                        android.util.Log.w(
+                            "InvernaderoIoT",
+                            "Sesion WiFi no disponible."
+                        )
+                    }
+                }
+
+        if (sesionIniciada) {
+
+            gestorWifi.iniciarSupervisionConexion(
+                uid = uidActual,
+                onConexion = { conectada ->
+
+                    if (
+                        efectoVigente &&
+                        authHibrida.currentUser?.uid == uidActual &&
+                        gestorWifi.sesionWifiVigente(uidActual)
+                    ) {
+                        conexionWifiSupervisada = conectada
+
+                        if (!conectada) {
+                            telemetriaWifiRecibida = null
+                            gestorWifi.detenerRecepcion()
+                        }
+                    }
+                },
+                onError = {
+
+                    if (
+                        efectoVigente &&
+                        authHibrida.currentUser?.uid == uidActual
+                    ) {
+                        conexionWifiSupervisada = false
+                        telemetriaWifiRecibida = null
+
+                        android.util.Log.w(
+                            "InvernaderoIoT",
+                            "Supervision WiFi no disponible."
+                        )
+                    }
+                }
+            )
+        }
+
+        onDispose {
+
+            efectoVigente = false
+
+            if (
+                sesionIniciada &&
+                gestorWifi.sesionWifiVigente(uidActual)
+            ) {
+                gestorWifi.finalizarSesionWifi()
+            }
+        }
+    }
+
+    // V7.32.46 - VIGENCIA Y RECUPERACION WIFI
+
+    var telemetriaWifiVigente by remember(
+        uidActual,
+        rol,
+        dispositivoWifiId
+    ) {
+        mutableStateOf(false)
+    }
+
+    var ultimaComunicacionWifiMs by remember(
+        uidActual,
+        rol,
+        dispositivoWifiId
+    ) {
+        mutableStateOf<Long?>(null)
+    }
+
+    LaunchedEffect(
+        gestorWifi,
+        uidActual,
+        rol,
+        dispositivoWifiId,
+        conexionWifiSupervisada
+    ) {
+        telemetriaWifiVigente = false
+        telemetriaWifiRecibida = null
+        ultimaComunicacionWifiMs = null
+
+        fun sesionRecepcionValida(): Boolean {
+            return conexionWifiSupervisada &&
+                authHibrida.currentUser?.uid == uidActual &&
+                rol in ROLES_PERMITIDOS &&
+                gestorWifi.sesionWifiVigente(uidActual) &&
+                gestorWifi.conexionFirebaseDisponible()
+        }
+
+        fun invalidarLecturaWifi() {
+            telemetriaWifiVigente = false
+            telemetriaWifiRecibida = null
+            ultimaComunicacionWifiMs = null
+        }
+
+        if (!sesionRecepcionValida()) {
+            return@LaunchedEffect
+        }
+
+        var recepcionVigente = true
+        var ultimoIntentoRecepcionMs: Long? = null
+
+        fun iniciarRecepcionSupervisada() {
+            if (!recepcionVigente || !sesionRecepcionValida()) {
+                return
+            }
+
+            invalidarLecturaWifi()
+
+            ultimoIntentoRecepcionMs =
+                android.os.SystemClock.elapsedRealtime()
+
+            gestorWifi.iniciarRecepcion(
+                dispositivoId = dispositivoWifiId,
+                uid = uidActual,
+                onTelemetria = { datos ->
+                    if (
+                        recepcionVigente &&
+                        sesionRecepcionValida() &&
+                        datos.dispositivoId == dispositivoWifiId &&
+                        gestorWifi.telemetriaWifiVigente(
+                            dispositivoWifiId
+                        )
+                    ) {
+                        telemetriaWifiRecibida = datos
+
+                        ultimaComunicacionWifiMs =
+                            android.os.SystemClock.elapsedRealtime()
+                    }
+                },
+                onError = {
+                    if (
+                        recepcionVigente &&
+                        sesionRecepcionValida()
+                    ) {
+                        invalidarLecturaWifi()
+                    }
+                }
+            )
+        }
+
+        try {
+            iniciarRecepcionSupervisada()
+
+            while (sesionRecepcionValida()) {
+
+                val datosVigentes =
+                    telemetriaWifiRecibida != null &&
+                        gestorWifi.telemetriaWifiVigente(
+                            dispositivoWifiId
+                        )
+
+                val estadoVigente =
+                    gestorWifi.estadoEsp32Vigente(
+                        dispositivoWifiId
+                    )
+
+                telemetriaWifiVigente =
+                    datosVigentes && estadoVigente
+
+                if (!datosVigentes) {
+                    invalidarLecturaWifi()
+                }
+
+                val ahora =
+                    android.os.SystemClock.elapsedRealtime()
+
+                val ultimoIntento =
+                    ultimoIntentoRecepcionMs
+
+                if (
+                    !telemetriaWifiVigente &&
+                    ultimoIntento != null &&
+                    ahora - ultimoIntento >= 10000L
+                ) {
+                    iniciarRecepcionSupervisada()
+                }
+
+                kotlinx.coroutines.delay(500L)
+            }
+        } finally {
+            recepcionVigente = false
+            invalidarLecturaWifi()
+
+            if (gestorWifi.sesionWifiVigente(uidActual)) {
+                gestorWifi.detenerRecepcion()
+            }
+        }
+    }
+
     val alcanceBluetooth = rememberCoroutineScope()
 
     var bluetoothDisponible by remember(uidActual) {
@@ -1918,7 +2448,66 @@ fun PantallaInicio(
     // INVERNADERO IoT - VERSION 7.27.2
     // =================================================
 
-    fun limpiarComandoVentilador() {
+    // V7.32.59 - PERSISTENCIA BLUETOOTH
+
+    val almacenIncertidumbreBluetooth =
+        remember(contextoBluetooth.applicationContext) {
+            AlmacenIncertidumbreBluetooth.obtenerInstancia(
+                contextoBluetooth.applicationContext
+            )
+        }
+
+    // V7.32.56 - INCERTIDUMBRE BLUETOOTH
+
+    var revisionVentiladorBluetooth by remember(uidActual) {
+        mutableLongStateOf(0L)
+    }
+
+    var resultadoVentiladorIncierto by remember(uidActual) {
+        mutableStateOf(true)
+    }
+
+    fun limpiarComandoVentilador(
+        resultadoConfirmado: Boolean = false
+    ) {
+
+        if (comandoVentiladorPendiente != null) {
+
+            val idPendiente =
+                comandoVentiladorPendiente
+
+            revisionVentiladorBluetooth += 1L
+            val revisionResolucion = revisionVentiladorBluetooth
+            resultadoVentiladorIncierto = true
+
+            if (resultadoConfirmado && idPendiente != null) {
+
+                alcanceBluetooth.launch {
+
+                    val resuelto =
+                        mutexPersistenciaBluetooth.withLock {
+                            kotlinx.coroutines.withContext(
+                            kotlinx.coroutines.Dispatchers.IO
+                        ) {
+                            almacenIncertidumbreBluetooth.resolver(
+                                AlmacenIncertidumbreBluetooth.Actuador.VENTILADOR,
+                                idPendiente
+                            )
+                        }
+                        }
+
+                    if (
+                        FirebaseAuth.getInstance().currentUser?.uid ==
+                            uidActual &&
+                        comandoVentiladorPendiente == null &&
+                        revisionVentiladorBluetooth == revisionResolucion
+                    ) {
+                        resultadoVentiladorIncierto = !resuelto
+                    }
+                }
+            }
+        }
+
 
         comandoVentiladorPendiente = null
         estadoVentiladorSolicitado = null
@@ -2034,7 +2623,9 @@ fun PantallaInicio(
             )
         )
 
-        limpiarComandoVentilador()
+        limpiarComandoVentilador(
+            resultadoConfirmado = true
+        )
 
         errorVentiladorBluetooth = null
 
@@ -2150,7 +2741,104 @@ fun PantallaInicio(
             lecturaBombaPosteriorConfirmacion()
     }
 
-    fun limpiarComandoBomba() {
+    var revisionBombaBluetooth by remember(uidActual) {
+        mutableLongStateOf(0L)
+    }
+
+    var resultadoBombaIncierto by remember(uidActual) {
+        mutableStateOf(true)
+    }
+
+    // V7.32.63 - RECUPERACION ASINCRONA
+
+    var recuperacionBluetoothCompletada by remember(uidActual) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(uidActual, almacenIncertidumbreBluetooth) {
+
+        val revisionInicialVentilador = revisionVentiladorBluetooth
+        val revisionInicialBomba = revisionBombaBluetooth
+        val registros = mutexPersistenciaBluetooth.withLock {
+            kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.IO
+        ) {
+            Pair(
+                almacenIncertidumbreBluetooth.leer(
+                    AlmacenIncertidumbreBluetooth.Actuador.VENTILADOR
+                ),
+                almacenIncertidumbreBluetooth.leer(
+                    AlmacenIncertidumbreBluetooth.Actuador.BOMBA
+                )
+            )
+        }
+        }
+
+        if (
+            FirebaseAuth.getInstance().currentUser?.uid ==
+                uidActual
+        ) {
+            if (comandoVentiladorPendiente == null &&
+                revisionVentiladorBluetooth == revisionInicialVentilador
+            ) {
+                resultadoVentiladorIncierto =
+                    registros.first !=
+                        AlmacenIncertidumbreBluetooth.Resultado.Vacio
+            }
+
+            if (comandoBombaPendiente == null &&
+                revisionBombaBluetooth == revisionInicialBomba
+            ) {
+                resultadoBombaIncierto =
+                    registros.second !=
+                        AlmacenIncertidumbreBluetooth.Resultado.Vacio
+            }
+
+            recuperacionBluetoothCompletada = true
+        }
+    }
+
+    fun limpiarComandoBomba(
+        resultadoConfirmado: Boolean = false
+    ) {
+
+        if (comandoBombaPendiente != null) {
+
+            val idPendiente =
+                comandoBombaPendiente
+
+            revisionBombaBluetooth += 1L
+            val revisionResolucion = revisionBombaBluetooth
+            resultadoBombaIncierto = true
+
+            if (resultadoConfirmado && idPendiente != null) {
+
+                alcanceBluetooth.launch {
+
+                    val resuelto =
+                        mutexPersistenciaBluetooth.withLock {
+                            kotlinx.coroutines.withContext(
+                            kotlinx.coroutines.Dispatchers.IO
+                        ) {
+                            almacenIncertidumbreBluetooth.resolver(
+                                AlmacenIncertidumbreBluetooth.Actuador.BOMBA,
+                                idPendiente
+                            )
+                        }
+                        }
+
+                    if (
+                        FirebaseAuth.getInstance().currentUser?.uid ==
+                            uidActual &&
+                        comandoBombaPendiente == null &&
+                        revisionBombaBluetooth == revisionResolucion
+                    ) {
+                        resultadoBombaIncierto = !resuelto
+                    }
+                }
+            }
+        }
+
 
         comandoBombaPendiente = null
         duracionRiegoSolicitada = null
@@ -2303,7 +2991,9 @@ fun PantallaInicio(
             )
         )
 
-        limpiarComandoBomba()
+        limpiarComandoBomba(
+            resultadoConfirmado = true
+        )
 
         errorBombaBluetooth = null
 
@@ -2578,9 +3268,552 @@ fun PantallaInicio(
     // INVERNADERO IoT - VERSION 7.29.7
     // =================================================
 
-    fun enviarComandoVentilador(
-        encender: Boolean
+    // V7.32.66 - ENRUTAMIENTO DE ACTIVACIONES
+
+    // V7.32.72 - SELECTOR DIRIGIDO MAIN
+    // V7.32.73 - ESTADO DEL SELECTOR
+
+    var modoComunicacionHibrida by remember(
+        uidActual,
+        rol,
+        dispositivoWifiId
     ) {
+        mutableStateOf(
+            ComunicacionHibrida.Modo.AUTOMATICO
+        )
+    }
+
+
+    fun seleccionarCanalActivacion(
+        modo: ComunicacionHibrida.Modo =
+            ComunicacionHibrida.Modo.AUTOMATICO
+    ):
+        ComunicacionHibrida.Canal {
+
+        // V7.32.73 - RESTRICCIONES DE ACTIVACION
+
+        if (
+            modo == ComunicacionHibrida.Modo.AUTOMATICO ||
+            (
+                modoComunicacionHibrida !=
+                    ComunicacionHibrida.Modo.AUTOMATICO &&
+                modoComunicacionHibrida != modo
+            )
+        ) {
+            return ComunicacionHibrida.Canal.NINGUNO
+        }
+
+        return gestorHibrido.seleccionarCanalParaOrden(
+            modo = modo,
+            uid = uidActual,
+            rol = rol,
+            perfilAutorizado = rol in ROLES_PERMITIDOS,
+            dispositivoWifiId = dispositivoWifiId,
+            ultimaComunicacionBluetoothMs =
+                if (gestorBluetooth.conectado()) {
+                    ultimaComunicacionBluetooth
+                } else {
+                    null
+                },
+            ultimaComunicacionWifiMs =
+                if (telemetriaWifiVigente) {
+                    ultimaComunicacionWifiMs
+                } else {
+                    null
+                },
+            comandoBluetoothPendiente =
+                comandoVentiladorPendiente != null ||
+                comandoBombaPendiente != null,
+            resultadoBluetoothIncierto =
+                !recuperacionBluetoothCompletada ||
+                resultadoVentiladorIncierto ||
+                resultadoBombaIncierto,
+            bluetoothControlDisponible =
+                controlPermitido &&
+                bluetoothConectado &&
+                comunicacionArduinoActiva &&
+                gestorBluetooth.conectado()
+        )
+    }
+
+    // =================================================
+    // V7.32.68 - ENVIO CENTRALIZADO DE ORDENES WIFI
+    // =================================================
+
+    // V7.32.70 - DETENCION DIRIGIDA AL CANAL WIFI
+
+    fun seleccionarCanalDetencionWifi():
+        ComunicacionHibrida.Canal {
+
+        return gestorHibrido.seleccionarCanalParaDetencion(
+            uid = uidActual,
+            rol = rol,
+            perfilAutorizado = controlPermitido,
+            dispositivoWifiId = dispositivoWifiId,
+            canalOrigen = ComunicacionHibrida.Canal.WIFI,
+            ultimaComunicacionBluetoothMs =
+                if (gestorBluetooth.conectado()) {
+                    ultimaComunicacionBluetooth
+                } else {
+                    null
+                },
+            ultimaComunicacionWifiMs =
+                if (telemetriaWifiVigente) {
+                    ultimaComunicacionWifiMs
+                } else {
+                    null
+                },
+            comandoBluetoothPendiente =
+                comandoVentiladorPendiente != null ||
+                    comandoBombaPendiente != null,
+            resultadoBluetoothIncierto =
+                !recuperacionBluetoothCompletada ||
+                    resultadoVentiladorIncierto ||
+                    resultadoBombaIncierto,
+            bluetoothControlDisponible =
+                controlPermitido &&
+                    bluetoothConectado &&
+                    comunicacionArduinoActiva &&
+                    gestorBluetooth.conectado()
+        )
+    }
+
+    fun enviarOrdenActuadorWifi(
+        actuador: ProtocoloWifiIoT.Actuador,
+        valor: Int,
+        onPublicado: (Long) -> Unit,
+        onConfirmacion: (ProtocoloWifiIoT.Confirmacion) -> Unit,
+        onError: (String) -> Unit
+    ) {
+
+        if (
+            !controlPermitido ||
+            FirebaseAuth.getInstance().currentUser?.uid != uidActual ||
+            rol !in setOf("administrador", "operador")
+        ) {
+            onError("Usuario no autorizado para controlar actuadores.")
+            return
+        }
+
+        val valorPermitido = when (actuador) {
+
+            ProtocoloWifiIoT.Actuador.FAN ->
+                valor in 0..1
+
+            ProtocoloWifiIoT.Actuador.PUMP ->
+                valor == 0 ||
+                    valor in
+                        ProtocoloIoT.RIEGO_MIN_SEGUNDOS..
+                            ProtocoloIoT.RIEGO_MAX_SEGUNDOS
+        }
+
+        if (!valorPermitido) {
+            onError("Valor de actuador no permitido.")
+            return
+        }
+
+        val canalOrdenWifi =
+            if (valor == 0) {
+                seleccionarCanalDetencionWifi()
+            } else {
+                seleccionarCanalActivacion(ComunicacionHibrida.Modo.WIFI)
+            }
+
+        if (
+            canalOrdenWifi !=
+                ComunicacionHibrida.Canal.WIFI
+        ) {
+            onError("Canal WiFi no disponible para control.")
+            return
+        }
+
+        gestorHibrido.enviarActuadorWifi(
+            uid = uidActual,
+            rol = rol,
+            perfilAutorizado = controlPermitido,
+            dispositivoWifiId = dispositivoWifiId,
+            ultimaComunicacionBluetoothMs =
+                if (gestorBluetooth.conectado()) {
+                    ultimaComunicacionBluetooth
+                } else {
+                    null
+                },
+            ultimaComunicacionWifiMs =
+                if (telemetriaWifiVigente) {
+                    ultimaComunicacionWifiMs
+                } else {
+                    null
+                },
+            comandoBluetoothPendiente =
+                comandoVentiladorPendiente != null ||
+                    comandoBombaPendiente != null,
+            resultadoBluetoothIncierto =
+                !recuperacionBluetoothCompletada ||
+                    resultadoVentiladorIncierto ||
+                    resultadoBombaIncierto,
+            bluetoothControlDisponible =
+                controlPermitido &&
+                    bluetoothConectado &&
+                    comunicacionArduinoActiva &&
+                    gestorBluetooth.conectado(),
+            actuador = actuador,
+            valor = valor,
+            onPublicado = onPublicado,
+            onConfirmacion = onConfirmacion,
+            onError = onError
+        )
+    }
+
+    // =================================================
+    // V7.32.69 - SEGUIMIENTO DE ORDENES WIFI
+    // =================================================
+
+    var tokenSeguimientoWifi by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf<Any?>(null)
+    }
+
+    // V7.32.69 - AISLAMIENTO DEL SEGUIMIENTO
+
+    DisposableEffect(
+        gestorWifi,
+        uidActual,
+        rol,
+        dispositivoWifiId
+    ) {
+        onDispose {
+            tokenSeguimientoWifi = null
+        }
+    }
+
+    // =================================================
+    // V7.32.69 - CONTRASTE DE TELEMETRIA WIFI
+    // =================================================
+
+    fun verificarEstadoActuadorWifi(): Boolean {
+
+        val confirmacion =
+            confirmacionActuadorWifi ?: return false
+
+        val actuador =
+            actuadorWifiSolicitado ?: return false
+
+        val valor =
+            valorActuadorWifiSolicitado ?: return false
+
+        val datos =
+            telemetriaWifiRecibida ?: return false
+
+        if (
+            !controlPermitido ||
+            authHibrida.currentUser?.uid != uidActual ||
+            !gestorWifi.sesionWifiVigente(uidActual) ||
+            !conexionWifiSupervisada ||
+            !telemetriaWifiVigente ||
+            !gestorWifi.conexionFirebaseDisponible() ||
+            !gestorWifi.telemetriaWifiVigente(
+                dispositivoWifiId
+            )
+        ) {
+            return false
+        }
+
+        if (
+            !confirmacion.esValida() ||
+            !datos.esValida() ||
+            confirmacion.comandoId != comandoActuadorWifiId ||
+            confirmacion.dispositivoId != dispositivoWifiId ||
+            datos.dispositivoId != dispositivoWifiId ||
+            confirmacion.resultado !=
+                ProtocoloWifiIoT.ResultadoComando.EJECUTADO ||
+            datos.fecha <= confirmacion.fecha
+        ) {
+            return false
+        }
+
+        val ahora =
+            gestorWifi.ahoraServidorMs() ?: return false
+
+        if (
+            datos.fecha > ahora ||
+            ahora - datos.fecha >=
+                ProtocoloWifiIoT.TIEMPO_SIN_COMUNICACION_MS
+        ) {
+            return false
+        }
+
+        return when (actuador) {
+
+            ProtocoloWifiIoT.Actuador.FAN ->
+                valor in 0..1 &&
+                    datos.ventilador == (valor == 1)
+
+            ProtocoloWifiIoT.Actuador.PUMP ->
+
+                if (valor == 0) {
+
+                    !datos.bomba &&
+                        datos.segundosRiego == 0
+
+                } else {
+
+                    valor in
+                        ProtocoloIoT.RIEGO_MIN_SEGUNDOS..
+                            ProtocoloIoT.RIEGO_MAX_SEGUNDOS &&
+                        datos.bomba &&
+                        datos.segundosRiego in 1..valor
+                }
+        }
+    }
+
+    // =================================================
+    // V7.32.69 - RESULTADO DE VERIFICACION WIFI
+    // =================================================
+
+    var estadoActuadorWifiVerificado by remember(
+        uidActual, rol, dispositivoWifiId
+    ) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(
+        uidActual,
+        rol,
+        dispositivoWifiId,
+        comandoActuadorWifiId,
+        confirmacionActuadorWifi,
+        actuadorWifiSolicitado,
+        valorActuadorWifiSolicitado,
+        telemetriaWifiRecibida,
+        telemetriaWifiVigente,
+        conexionWifiSupervisada,
+        controlPermitido,
+        tokenSeguimientoWifi
+    ) {
+
+        estadoActuadorWifiVerificado =
+            tokenSeguimientoWifi != null &&
+                verificarEstadoActuadorWifi()
+    }
+
+    fun solicitarActuadorWifi(
+        actuador: ProtocoloWifiIoT.Actuador,
+        valor: Int
+    ) {
+
+        if (
+            publicacionWifiEnCurso ||
+            gestorWifi.existeComandoPendiente() ||
+            gestorWifi.existeResultadoIncierto()
+        ) {
+            errorActuadorWifi =
+                "Existe una orden WiFi pendiente o incierta."
+            return
+        }
+
+        val token = Any()
+        tokenSeguimientoWifi = token
+
+        fun seguimientoVigente(): Boolean {
+            return tokenSeguimientoWifi === token &&
+                FirebaseAuth.getInstance().currentUser?.uid ==
+                    uidActual &&
+                gestorWifi.sesionWifiVigente(uidActual)
+        }
+
+        comandoActuadorWifiId = null
+        actuadorWifiSolicitado = actuador
+        valorActuadorWifiSolicitado = valor
+        publicacionWifiEnCurso = true
+        comandoWifiPublicado = false
+        confirmacionActuadorWifi = null
+        errorActuadorWifi = null
+
+        enviarOrdenActuadorWifi(
+            actuador = actuador,
+            valor = valor,
+
+            onPublicado = { id ->
+
+                if (seguimientoVigente()) {
+
+                    comandoActuadorWifiId = id
+                    publicacionWifiEnCurso = false
+                    comandoWifiPublicado = true
+                }
+            },
+
+            onConfirmacion = { confirmacion ->
+
+                if (seguimientoVigente()) {
+
+                    publicacionWifiEnCurso = false
+
+                    if (
+                        confirmacion.comandoId ==
+                            comandoActuadorWifiId &&
+                        confirmacion.dispositivoId ==
+                            dispositivoWifiId &&
+                        confirmacion.esValida()
+                    ) {
+
+                        confirmacionActuadorWifi =
+                            confirmacion
+
+                        errorActuadorWifi =
+                            when (confirmacion.resultado) {
+
+                                ProtocoloWifiIoT.ResultadoComando.EJECUTADO ->
+                                    null
+
+                                ProtocoloWifiIoT.ResultadoComando.RECHAZADO ->
+                                    "Orden rechazada por el dispositivo."
+
+                                ProtocoloWifiIoT.ResultadoComando.EXPIRADO ->
+                                    "Orden expirada."
+
+                                ProtocoloWifiIoT.ResultadoComando.ERROR ->
+                                    "El dispositivo informa un error."
+                            }
+
+                    } else {
+
+                        errorActuadorWifi =
+                            "Confirmacion WiFi no correspondiente."
+                    }
+                }
+            },
+
+            onError = { mensaje ->
+
+                if (tokenSeguimientoWifi === token) {
+
+                    publicacionWifiEnCurso = false
+                    errorActuadorWifi = mensaje
+                }
+            }
+        )
+    }
+
+    fun enviarComandoVentilador(
+        encender: Boolean,
+        canalDetencion: ComunicacionHibrida.Canal =
+            ComunicacionHibrida.Canal.BLUETOOTH,
+        modoActivacion: ComunicacionHibrida.Modo =
+            ComunicacionHibrida.Modo.BLUETOOTH
+    ) {
+
+        // V7.32.70 - DETENCION DIRIGIDA VENTILADOR
+
+        if (!encender) {
+
+            when (canalDetencion) {
+
+                ComunicacionHibrida.Canal.WIFI -> {
+
+                    if (
+                        seleccionarCanalDetencionWifi() !=
+                            ComunicacionHibrida.Canal.WIFI
+                    ) {
+                        errorActuadorWifi =
+                            "Detencion WiFi no disponible. Verifique el controlador local."
+                        return
+                    }
+
+                    solicitarActuadorWifi(
+                        actuador = ProtocoloWifiIoT.Actuador.FAN,
+                        valor = 0
+                    )
+
+                    return
+                }
+
+                ComunicacionHibrida.Canal.NINGUNO -> {
+
+                    errorActuadorWifi =
+                        "Controlador del ventilador no identificado."
+                    return
+                }
+
+                ComunicacionHibrida.Canal.BLUETOOTH -> {
+                    // Conservar la detencion Bluetooth existente.
+                }
+            }
+        }
+
+
+        // V7.32.60 - ARBITRAJE DE ACTIVACIONES
+
+        if (
+            encender &&
+            (
+                !recuperacionBluetoothCompletada ||
+                resultadoVentiladorIncierto ||
+                resultadoBombaIncierto ||
+                comandoVentiladorPendiente != null ||
+                comandoBombaPendiente != null
+            )
+        ) {
+            errorVentiladorBluetooth =
+                "Activacion bloqueada. Existe una orden pendiente o incierta."
+            return
+        }
+
+        // V7.32.66 - SELECCION ANTES DE ACTIVAR
+
+        if (encender) {
+
+            // V7.32.72 - ACTIVACION DIRIGIDA
+            val canal =
+                if (modoActivacion == ComunicacionHibrida.Modo.AUTOMATICO) {
+                    ComunicacionHibrida.Canal.NINGUNO
+                } else {
+                    seleccionarCanalActivacion(modoActivacion)
+                }
+
+                // V7.32.70 - ACTIVACION HIBRIDA VENTILADOR
+
+            if (canal == ComunicacionHibrida.Canal.WIFI) {
+
+                val datosWifi = telemetriaWifiRecibida
+
+                if (
+                    !controlPermitido ||
+                    !telemetriaWifiVigente ||
+                    datosWifi == null ||
+                    !datosWifi.esValida() ||
+                    datosWifi.dispositivoId != dispositivoWifiId ||
+                    !gestorWifi.telemetriaWifiVigente(dispositivoWifiId)
+                ) {
+                    errorActuadorWifi =
+                        "Estado WiFi del ventilador no verificable."
+                    return
+                }
+
+                if (datosWifi.ventilador) {
+                    errorActuadorWifi =
+                        "El ventilador WiFi ya informa estado encendido."
+                    return
+                }
+
+                solicitarActuadorWifi(
+                    actuador = ProtocoloWifiIoT.Actuador.FAN,
+                    valor = 1
+                )
+
+                return
+            }
+
+            if (canal != ComunicacionHibrida.Canal.BLUETOOTH) {
+
+                errorVentiladorBluetooth =
+                    "Activacion bloqueada. Canal de control no disponible."
+
+                return
+            }
+        }
+
 
         if (
             !controlPermitido ||
@@ -2596,8 +3829,8 @@ fun PantallaInicio(
 
         if (
             !bluetoothConectado ||
-            !comunicacionArduinoActiva ||
-            !gestorBluetooth.conectado()
+            !gestorBluetooth.conectado() ||
+            (encender && !comunicacionArduinoActiva)
         ) {
 
             errorVentiladorBluetooth =
@@ -2607,7 +3840,15 @@ fun PantallaInicio(
         }
 
         if (comandoVentiladorPendiente != null) {
-            return
+
+            if (
+                encender ||
+                estadoVentiladorSolicitado == false
+            ) {
+                return
+            }
+
+            limpiarComandoVentilador()
         }
 
         // ETAPA 03.6.7.3 - PROTECCION OPERATIVA
@@ -2631,10 +3872,13 @@ fun PantallaInicio(
             ultimaLecturaVentiladorMs
 
         if (
-            ventiladorBluetooth == null ||
-            ultimaLectura == null ||
-            ahora - ultimaLectura >=
-                ProtocoloIoT.TIEMPO_SIN_DATOS_MS
+            encender &&
+            (
+                ventiladorBluetooth == null ||
+                ultimaLectura == null ||
+                ahora - ultimaLectura >=
+                    ProtocoloIoT.TIEMPO_SIN_DATOS_MS
+            )
         ) {
 
             errorVentiladorBluetooth =
@@ -2643,12 +3887,18 @@ fun PantallaInicio(
             return
         }
 
-        if (ventiladorBluetooth == encender) {
+        if (
+            ventiladorBluetooth == encender &&
+            encender
+        ) {
             return
         }
 
         val id =
             siguienteIdComandoBluetooth()
+
+        revisionVentiladorBluetooth += 1L
+        resultadoVentiladorIncierto = true
 
         comandoVentiladorPendiente = id
 
@@ -2665,6 +3915,36 @@ fun PantallaInicio(
         alcanceBluetooth.launch {
 
             try {
+                val registroVentilador =
+                    mutexPersistenciaBluetooth.withLock {
+                        if (comandoVentiladorPendiente != id) {
+                            false
+                        } else {
+                            kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.IO
+                    ) {
+                        almacenIncertidumbreBluetooth.registrar(
+                            AlmacenIncertidumbreBluetooth.Actuador.VENTILADOR,
+                            id
+                        )
+                    }
+                        }
+                    }
+
+                if (comandoVentiladorPendiente != id) {
+                    return@launch
+                }
+
+                if (!registroVentilador && encender) {
+
+                    limpiarComandoVentilador()
+
+                    errorVentiladorBluetooth =
+                        "Activacion bloqueada. Registro pendiente."
+
+                    return@launch
+                }
+
 
                 if (
                     comandoVentiladorPendiente != id ||
@@ -2725,7 +4005,130 @@ fun PantallaInicio(
     // INVERNADERO IoT - VERSION 7.29.4
     // =================================================
 
-    fun enviarComandoBomba(segundos: Int) {
+    fun enviarComandoBomba(
+        segundos: Int,
+        canalDetencion: ComunicacionHibrida.Canal =
+            ComunicacionHibrida.Canal.BLUETOOTH,
+        modoActivacion: ComunicacionHibrida.Modo =
+            ComunicacionHibrida.Modo.BLUETOOTH
+    ) {
+
+        // V7.32.70 - DETENCION DIRIGIDA BOMBA
+
+        if (segundos == 0) {
+
+            when (canalDetencion) {
+
+                ComunicacionHibrida.Canal.WIFI -> {
+
+                    if (
+                        seleccionarCanalDetencionWifi() !=
+                            ComunicacionHibrida.Canal.WIFI
+                    ) {
+                        errorActuadorWifi =
+                            "Detencion WiFi no disponible. Verifique el controlador local."
+                        return
+                    }
+
+                    solicitarActuadorWifi(
+                        actuador = ProtocoloWifiIoT.Actuador.PUMP,
+                        valor = 0
+                    )
+
+                    return
+                }
+
+                ComunicacionHibrida.Canal.NINGUNO -> {
+
+                    errorActuadorWifi =
+                        "Controlador de la bomba no identificado."
+                    return
+                }
+
+                ComunicacionHibrida.Canal.BLUETOOTH -> {
+                    // Conservar la detencion Bluetooth existente.
+                }
+            }
+        }
+
+
+        // V7.32.60 - ARBITRAJE DE RIEGO
+
+        if (
+            segundos > 0 &&
+            (
+                !recuperacionBluetoothCompletada ||
+                resultadoVentiladorIncierto ||
+                resultadoBombaIncierto ||
+                comandoVentiladorPendiente != null ||
+                comandoBombaPendiente != null
+            )
+        ) {
+            errorBombaBluetooth =
+                "Riego bloqueado. Existe una orden pendiente o incierta."
+            return
+        }
+
+        // V7.32.66 - SELECCION ANTES DE ACTIVAR
+
+        if (segundos > 0) {
+
+            // V7.32.72 - ACTIVACION DIRIGIDA
+            val canal =
+                if (modoActivacion == ComunicacionHibrida.Modo.AUTOMATICO) {
+                    ComunicacionHibrida.Canal.NINGUNO
+                } else {
+                    seleccionarCanalActivacion(modoActivacion)
+                }
+
+                // V7.32.70 - ACTIVACION HIBRIDA BOMBA
+
+            if (canal == ComunicacionHibrida.Canal.WIFI) {
+
+                val datosWifi = telemetriaWifiRecibida
+
+                if (
+                    !controlPermitido ||
+                    segundos !in
+                        ProtocoloIoT.RIEGO_MIN_SEGUNDOS..
+                            ProtocoloIoT.RIEGO_MAX_SEGUNDOS ||
+                    !telemetriaWifiVigente ||
+                    datosWifi == null ||
+                    !datosWifi.esValida() ||
+                    datosWifi.dispositivoId != dispositivoWifiId ||
+                    !gestorWifi.telemetriaWifiVigente(dispositivoWifiId)
+                ) {
+                    errorActuadorWifi =
+                        "Condiciones de riego WiFi no verificables."
+                    return
+                }
+
+                if (
+                    datosWifi.bomba ||
+                    datosWifi.segundosRiego != 0
+                ) {
+                    errorActuadorWifi =
+                        "El dispositivo WiFi informa riego activo."
+                    return
+                }
+
+                solicitarActuadorWifi(
+                    actuador = ProtocoloWifiIoT.Actuador.PUMP,
+                    valor = segundos
+                )
+
+                return
+            }
+
+            if (canal != ComunicacionHibrida.Canal.BLUETOOTH) {
+
+                errorBombaBluetooth =
+                    "Activacion bloqueada. Canal de control no disponible."
+
+                return
+            }
+        }
+
 
         if (
             !controlPermitido ||
@@ -2837,6 +4240,9 @@ fun PantallaInicio(
         val id =
             siguienteIdComandoBluetooth()
 
+        revisionBombaBluetooth += 1L
+        resultadoBombaIncierto = true
+
         comandoBombaPendiente = id
 
         duracionRiegoSolicitada = segundos
@@ -2852,6 +4258,36 @@ fun PantallaInicio(
         alcanceBluetooth.launch {
 
             try {
+                val registroBomba =
+                    mutexPersistenciaBluetooth.withLock {
+                        if (comandoBombaPendiente != id) {
+                            false
+                        } else {
+                            kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.IO
+                    ) {
+                        almacenIncertidumbreBluetooth.registrar(
+                            AlmacenIncertidumbreBluetooth.Actuador.BOMBA,
+                            id
+                        )
+                    }
+                        }
+                    }
+
+                if (comandoBombaPendiente != id) {
+                    return@launch
+                }
+
+                if (!registroBomba && segundos > 0) {
+
+                    limpiarComandoBomba()
+
+                    errorBombaBluetooth =
+                        "Activacion bloqueada. Registro pendiente."
+
+                    return@launch
+                }
+
 
                 if (
                     comandoBombaPendiente != id ||
@@ -3394,6 +4830,100 @@ fun PantallaInicio(
     // DISPONIBILIDAD DE MEDICIONES BLUETOOTH
     // =================================================
 
+    // V7.32.47 - SELECTOR AUTOMATICO HIBRIDO
+
+    // V7.32.55 - ESTADOS REALES DE CONTROL
+
+    var canalControlHibrido by remember(
+        uidActual,
+        rol,
+        dispositivoWifiId
+    ) {
+        mutableStateOf(
+            ComunicacionHibrida.Canal.NINGUNO
+        )
+    }
+
+    var canalComunicacionHibrida by remember(
+        uidActual,
+        rol,
+        dispositivoWifiId
+    ) {
+        mutableStateOf(
+            ComunicacionHibrida.Canal.NINGUNO
+        )
+    }
+
+    LaunchedEffect(
+        gestorHibrido,
+        uidActual,
+        rol,
+        dispositivoWifiId
+    ) {
+        try {
+            while (
+                authHibrida.currentUser?.uid == uidActual &&
+                rol in ROLES_PERMITIDOS
+            ) {
+                val evaluacion = gestorHibrido.evaluar(
+                    uid = uidActual,
+                    rol = rol,
+                    perfilAutorizado =
+                        rol in ROLES_PERMITIDOS,
+                    modo = modoComunicacionHibrida,
+                    dispositivoWifiId =
+                        dispositivoWifiId,
+                    ultimaComunicacionBluetoothMs =
+                        if (gestorBluetooth.conectado()) {
+                            ultimaComunicacionBluetooth
+                        } else {
+                            null
+                        },
+                    ultimaComunicacionWifiMs =
+                        if (telemetriaWifiVigente) {
+                            ultimaComunicacionWifiMs
+                        } else {
+                            null
+                        },
+                    comandoBluetoothPendiente =
+                        comandoVentiladorPendiente != null ||
+                        comandoBombaPendiente != null,
+                    resultadoBluetoothIncierto =
+                        resultadoVentiladorIncierto ||
+                        resultadoBombaIncierto,
+                    // V7.32.73 - DISPONIBILIDAD REAL BLUETOOTH
+                    bluetoothControlDisponible =
+                        controlPermitido &&
+                        bluetoothConectado &&
+                        comunicacionArduinoActiva &&
+                        gestorBluetooth.conectado() &&
+                        recuperacionBluetoothCompletada &&
+                        !resultadoVentiladorIncierto &&
+                        !resultadoBombaIncierto &&
+                        comandoVentiladorPendiente == null &&
+                        comandoBombaPendiente == null &&
+                        gestorWifi.recuperacionSeguraParaControl(
+                            uidActual
+                        )
+                )
+
+                canalComunicacionHibrida =
+                    evaluacion.canalComunicacion
+
+                canalControlHibrido =
+                    evaluacion.canalControl
+
+                kotlinx.coroutines.delay(500L)
+            }
+        } finally {
+            canalComunicacionHibrida =
+                ComunicacionHibrida.Canal.NINGUNO
+
+            canalControlHibrido =
+                ComunicacionHibrida.Canal.NINGUNO
+        }
+    }
+
     val medicionBluetoothDisponible =
         bluetoothConectado &&
         temperaturaBluetooth != null &&
@@ -3401,6 +4931,23 @@ fun PantallaInicio(
         ultimaLecturaBluetooth != null &&
         ultimaMedicionBluetoothMs != null &&
         errorSensoresBluetooth == null
+
+    // V7.32.48 - TELEMETRIA VISUAL HIBRIDA
+
+    // V7.32.74 - TELEMETRIA WIFI CENTRALIZADA
+    val telemetriaWifiValidada =
+        telemetriaWifiRecibida?.takeIf {
+            conexionWifiSupervisada &&
+                telemetriaWifiVigente &&
+                it.esValida() &&
+                it.dispositivoId == dispositivoWifiId
+        }
+
+    val lecturaWifiVisual =
+        telemetriaWifiValidada?.takeIf {
+            canalComunicacionHibrida ==
+                ComunicacionHibrida.Canal.WIFI
+        }
 
     val temperaturaMonitoreo =
         if (medicionBluetoothDisponible) {
@@ -3439,7 +4986,7 @@ fun PantallaInicio(
 
         temperatura != null &&
             humedad != null ->
-            "Firebase - Datos remotos"
+            "Firebase - Lectura referencial"
 
         else ->
             "Sin lecturas disponibles"
@@ -3448,6 +4995,86 @@ fun PantallaInicio(
     // =================================================
     // ESTADO DEL VENTILADOR
     // =================================================
+
+    // V7.32.74 - VIGENCIA MONITOREO HIBRIDO
+
+    val lecturaBluetoothVigente =
+        medicionBluetoothDisponible &&
+            comunicacionArduinoActiva &&
+            canalComunicacionHibrida ==
+                ComunicacionHibrida.Canal.BLUETOOTH &&
+            ultimaMedicionBluetoothMs?.let { fecha ->
+                val ahora =
+                    android.os.SystemClock.elapsedRealtime()
+
+                fecha >= 0L &&
+                    ahora >= fecha &&
+                    ahora - fecha <
+                        ProtocoloIoT.TIEMPO_SIN_DATOS_MS
+            } == true
+
+    val lecturaMonitoreoVigente =
+        lecturaWifiVisual != null ||
+            lecturaBluetoothVigente
+
+    // V7.32.74 - FUENTE VISUAL COHERENTE
+
+    val lecturaFirebaseReferencial =
+        temperatura != null && humedad != null
+
+    val temperaturaVisual = when {
+        lecturaWifiVisual != null ->
+            lecturaWifiVisual.temperatura
+
+        lecturaBluetoothVigente ->
+            temperaturaBluetooth
+
+        lecturaFirebaseReferencial ->
+            temperatura
+
+        else -> null
+    }
+
+    val humedadVisual = when {
+        lecturaWifiVisual != null ->
+            lecturaWifiVisual.humedad
+
+        lecturaBluetoothVigente ->
+            humedadBluetooth
+
+        lecturaFirebaseReferencial ->
+            humedad
+
+        else -> null
+    }
+
+    val ultimaLecturaVisual = when {
+        lecturaWifiVisual != null ->
+            lecturaWifiVisual.fecha
+
+        lecturaBluetoothVigente ->
+            ultimaLecturaBluetooth
+
+        lecturaFirebaseReferencial ->
+            ultimaLectura
+
+        else -> null
+    }
+
+    val origenMedicionVisual = when {
+        lecturaWifiVisual != null ->
+            "Wi-Fi - ESP32 DHT11"
+
+        lecturaBluetoothVigente ->
+            "Bluetooth - Arduino DHT11"
+
+        lecturaFirebaseReferencial ->
+            "Firebase - Lectura referencial"
+
+        else ->
+            "Sin lecturas disponibles"
+    }
+
 
     var ventiladorEncendido by remember {
         mutableStateOf(false)
@@ -3471,6 +5098,33 @@ fun PantallaInicio(
 
     var estadoAlerta by remember {
         mutableStateOf(EstadoAlerta())
+    }
+
+    // V7.32.74 - AISLAMIENTO TERMICO POR ORIGEN
+
+    var estadoAlertaVisual by remember(
+        uidActual,
+        rol,
+        origenMedicionVisual,
+        lecturaMonitoreoVigente
+    ) {
+        mutableStateOf(EstadoAlerta())
+    }
+
+    LaunchedEffect(
+        temperaturaVisual,
+        limites,
+        origenMedicionVisual,
+        lecturaMonitoreoVigente
+    ) {
+        // V7.32.74 - ALERTAS CON LECTURA VIGENTE
+        estadoAlertaVisual = actualizarAlerta(
+            anterior = estadoAlertaVisual,
+            temperatura = temperaturaVisual.takeIf {
+                lecturaMonitoreoVigente
+            },
+            limites = limites
+        )
     }
 
     var guardandoConfiguracion by remember {
@@ -4840,6 +6494,270 @@ fun PantallaInicio(
                         Spacer(Modifier.height(12.dp))
 
                         // =====================================
+                        // V7.32.73 - PANEL CENTRALIZADO
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = Color.White
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                Color(0xFFD5D5D5)
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "COMUNICACIÓN HÍBRIDA",
+                                    color = AZUL,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                // V7.32.73 - BOTONES DEL SELECTOR
+
+                                Text(
+                                    text = "Modo de comunicación",
+                                    color = AZUL,
+                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf(
+                                        ComunicacionHibrida.Modo.AUTOMATICO to
+                                            "Automático",
+
+                                        ComunicacionHibrida.Modo.BLUETOOTH to
+                                            "Bluetooth",
+
+                                        ComunicacionHibrida.Modo.WIFI to
+                                            "Wi-Fi"
+                                    ).forEach { (modo, etiqueta) ->
+
+                                        val seleccionado =
+                                            modoComunicacionHibrida == modo
+
+                                        // V7.32.74 - SELECTORES PETCARE INTEGRADOS
+                                        BotonColorAnimado(
+                                            texto = etiqueta,
+                                            color = AZUL,
+                                            compacto = true,
+                                            seleccionado = seleccionado,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                modoComunicacionHibrida = modo
+                                            }
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = when (modoComunicacionHibrida) {
+                                        ComunicacionHibrida.Modo.AUTOMATICO ->
+                                            "Wi-Fi principal · Bluetooth alternativo"
+
+                                        ComunicacionHibrida.Modo.BLUETOOTH ->
+                                            "Comunicación mediante Arduino"
+
+                                        ComunicacionHibrida.Modo.WIFI ->
+                                            "Comunicación mediante ESP32"
+                                    },
+                                    color = AZUL,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+
+                                val bluetoothActivoPanel =
+                                    bluetoothConectado &&
+                                        comunicacionArduinoActiva
+
+                                val wifiActivoPanel = telemetriaWifiValidada != null
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFFF1F4F9))
+                                            .padding(12.dp),
+                                        horizontalAlignment =
+                                            Alignment.CenterHorizontally,
+                                        verticalArrangement =
+                                            Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Bluetooth",
+                                            color = AZUL,
+                                            fontWeight = FontWeight.Bold
+                                        )
+
+                                        Text(
+                                            text = "Arduino",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        bluetoothActivoPanel -> VERDE
+                                                        bluetoothConectando ||
+                                                            bluetoothConectado -> AMARILLO
+                                                        else -> ROJO
+                                                    }
+                                                )
+                                        )
+
+                                        Text(
+                                            text = when {
+                                                bluetoothActivoPanel ->
+                                                    "Conectado"
+
+                                                bluetoothConectando ->
+                                                    "Conectando"
+
+                                                bluetoothConectado ->
+                                                    "Esperando Arduino"
+
+                                                else ->
+                                                    "Desconectado"
+                                            },
+                                            textAlign = TextAlign.Center,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFFE8F3F1))
+                                            .padding(12.dp),
+                                        horizontalAlignment =
+                                            Alignment.CenterHorizontally,
+                                        verticalArrangement =
+                                            Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Wi-Fi",
+                                            color = VERDE,
+                                            fontWeight = FontWeight.Bold
+                                        )
+
+                                        Text(
+                                            text = "ESP32",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (wifiActivoPanel) VERDE
+                                                    else ROJO
+                                                )
+                                        )
+
+                                        Text(
+                                            text = if (wifiActivoPanel) {
+                                                "Telemetría vigente"
+                                            } else {
+                                                "Sin telemetría"
+                                            },
+                                            textAlign = TextAlign.Center,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFF1F4F9))
+                                        .padding(12.dp),
+                                    horizontalAlignment =
+                                        Alignment.CenterHorizontally,
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "CANAL DE COMUNICACIÓN",
+                                        color = AZUL,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+
+                                    Text(
+                                        text = when (canalComunicacionHibrida) {
+                                            ComunicacionHibrida.Canal.BLUETOOTH ->
+                                                "Bluetooth"
+
+                                            ComunicacionHibrida.Canal.WIFI ->
+                                                "Wi-Fi"
+
+                                            ComunicacionHibrida.Canal.NINGUNO ->
+                                                "No disponible"
+                                        },
+                                        color = AZUL,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.titleLarge
+                                    )
+
+                                    Text(
+                                        text = "Canal de control: " +
+                                            when (canalControlHibrido) {
+                                                ComunicacionHibrida.Canal.BLUETOOTH ->
+                                                    "Bluetooth"
+
+                                                ComunicacionHibrida.Canal.WIFI ->
+                                                    "Wi-Fi"
+
+                                                ComunicacionHibrida.Canal.NINGUNO ->
+                                                    "No disponible"
+                                            },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+
+                                Text(
+                                    text = if (conectado) {
+                                        "Firebase conectado"
+                                    } else {
+                                        "Firebase sin conexión"
+                                    },
+                                    color = if (conectado) VERDE else ROJO,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
                         // ETAPA 03.4.7.3 - PANEL BLUETOOTH MEJORADO
                         // VERSION 7.25.8
                         // ETAPA 03.4.7.7.2 - CORRECCION UNICODE
@@ -4879,7 +6797,7 @@ fun PantallaInicio(
                                 }
 
                                 Text(
-                                    text = "CONEXIÓN BLUETOOTH",
+                                    text = "CONFIGURACIÓN BLUETOOTH",
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF234F93),
                                     style = MaterialTheme.typography.titleMedium
@@ -5104,9 +7022,13 @@ fun PantallaInicio(
                                     }
                                 }
 
+                                // V7.32.74 - CONFIGURACION BLUETOOTH PETCARE
                                 // ACTUALIZACION MANUAL
 
-                                Button(
+                                BotonColorAnimado(
+                                    texto = "Actualizar dispositivos",
+                                    color = AMARILLO,
+                                    compacto = true,
                                     onClick = {
                                         motivoDesconexionBluetooth = null
 
@@ -5137,21 +7059,14 @@ fun PantallaInicio(
                                         !bluetoothConectado &&
                                         !bluetoothConectando,
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFFE9B93E),
-                                        contentColor = Color(0xFF222222)
-                                    )
-                                ) {
-                                    Text(
-                                        text = "Actualizar dispositivos",
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                                )
 
                                 // CONFIGURACION BLUETOOTH ANDROID
 
-                                Button(
+                                BotonColorAnimado(
+                                    texto = "Configurar Bluetooth",
+                                    color = AZUL,
+                                    compacto = true,
                                     onClick = {
                                         motivoDesconexionBluetooth = null
 
@@ -5179,23 +7094,17 @@ fun PantallaInicio(
                                         !bluetoothConectado &&
                                         !bluetoothConectando,
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF234F93)
-                                    )
-                                ) {
-                                    Text(
-                                        text = "Configurar Bluetooth",
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                                )
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement =
                                         Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Button(
+                                    BotonColorAnimado(
+                                        texto = "Conectar",
+                                        color = AZUL,
+                                        compacto = true,
                                         onClick = {
                                             conectarBluetooth()
                                         },
@@ -5213,15 +7122,12 @@ fun PantallaInicio(
                                             !bluetoothConectando &&
                                             trabajoBluetooth?.isCompleted != false,
                                         modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF234F93)
-                                        )
-                                    ) {
-                                        Text("Conectar")
-                                    }
+                                    )
 
-                                    Button(
+                                    BotonColorAnimado(
+                                        texto = "Desconectar",
+                                        color = ROJO,
+                                        compacto = true,
                                         onClick = {
                                             motivoDesconexionBluetooth = null
                                             desconectarBluetooth()
@@ -5230,13 +7136,7 @@ fun PantallaInicio(
                                             bluetoothConectado ||
                                             bluetoothConectando,
                                         modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = ROJO
-                                        )
-                                    ) {
-                                        Text("Desconectar")
-                                    }
+                                    )
                                 }
 
                                 if (bluetoothConectando) {
@@ -5289,22 +7189,58 @@ fun PantallaInicio(
                                 MaterialTheme.typography.bodySmall
                         )
 
+                                                // V7.32.73 - MONITOREO UNIFICADO
+
+                        // V7.32.74 - ORIGEN VISUAL UNIFICADO
+
+                        Text(
+                            text = "Origen: $origenMedicionVisual",
+                            color = AZUL,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+
+                        Text(
+                            text = when {
+                                lecturaWifiVisual != null ->
+                                    "TELEMETR\u00cdA VIGENTE"
+
+                                lecturaBluetoothVigente ->
+                                    "MEDICI\u00d3N VIGENTE"
+
+                                temperaturaVisual != null &&
+                                    humedadVisual != null ->
+                                    "LECTURA REFERENCIAL"
+
+                                else ->
+                                    "SIN MEDICI\u00d3N DISPONIBLE"
+                            },
+                            color = when {
+                                lecturaWifiVisual != null -> VERDE
+                                lecturaBluetoothVigente -> AZUL
+
+                                temperaturaVisual != null &&
+                                    humedadVisual != null -> AMARILLO
+
+                                else -> ROJO
+                            },
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+
                         Text(
                             text =
-                                (
-                                    if (bluetoothConectado) {
-                                        "Última lectura Arduino: "
-                                    } else {
-                                        "Recepción Firebase: "
-                                    }
-                                ) +
-                                        (
-                                                ultimaLecturaMonitoreo
-                                                    ?.let(::fechaLegible)
-                                                    ?: "Pendiente"
-                                                ),
-                            style =
-                                MaterialTheme.typography.bodySmall
+                                "Fecha informada: " +
+                                    (
+                                        ultimaLecturaVisual
+                                            ?.let(::fechaLegible)
+                                            ?: "No disponible"
+                                    ),
+                            style = MaterialTheme.typography.bodySmall
                         )
 
                         // =============================
@@ -5314,7 +7250,7 @@ fun PantallaInicio(
                         Spacer(Modifier.height(18.dp))
 
                         Text(
-                            "MONITOREO EN TIEMPO REAL",
+                            "MONITOREO AMBIENTAL",
                             color = AZUL,
                             fontWeight = FontWeight.Bold,
                             style =
@@ -5323,7 +7259,7 @@ fun PantallaInicio(
 
                         Spacer(Modifier.height(12.dp))
 
-                        if (!bluetoothConectado && cargandoSensores) {
+                        if (lecturaWifiVisual == null && !bluetoothConectado && cargandoSensores) {
 
                             CircularProgressIndicator(
                                 color = VERDE
@@ -5348,7 +7284,7 @@ fun PantallaInicio(
                                     SensorCard(
                                         titulo = "TEMPERATURA",
                                         valor =
-                                            temperaturaMonitoreo?.let {
+                                            temperaturaVisual?.let {
                                                 String.format(
                                                     Locale.US,
                                                     "%.1f °C",
@@ -5367,7 +7303,7 @@ fun PantallaInicio(
                                     SensorCard(
                                         titulo = "HUMEDAD",
                                         valor =
-                                            humedadMonitoreo?.let {
+                                            humedadVisual?.let {
                                                 String.format(
                                                     Locale.US,
                                                     "%.1f %%",
@@ -5402,17 +7338,7 @@ fun PantallaInicio(
                         // ETAPA 03.5.7.2 - MONITOREO BLUETOOTH
                         // INVERNADERO IoT - VERSION 7.26.8
 
-                        Text(
-                            text = "Origen: " +
-                                origenMedicionMonitoreo,
-                            color = when {
-                                medicionBluetoothDisponible -> VERDE
-                                bluetoothConectado -> ROJO
-                                else -> AZUL
-                            },
-                            fontWeight = FontWeight.Medium,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        // Indicador de origen centralizado
 
                         Spacer(Modifier.height(6.dp))
 
@@ -5425,11 +7351,20 @@ fun PantallaInicio(
                                 !conectado ->
                                     "Firebase: sin conexión"
 
-                                !bluetoothConectado ->
-                                    "Firebase: esperando conexión Arduino"
+                                // V7.32.74 - ESTADO FIREBASE HIBRIDO
 
-                                !medicionBluetoothDisponible ->
-                                    "Firebase: esperando mediciones"
+                                lecturaWifiVisual != null ->
+                                    "Firebase: telemetr\u00eda Wi-Fi recibida"
+
+                                modoComunicacionHibrida ==
+                                    ComunicacionHibrida.Modo.WIFI ->
+                                    "Firebase: esperando telemetr\u00eda ESP32"
+
+                                !bluetoothConectado ->
+                                    "Firebase: esperando Arduino"
+
+                                !lecturaBluetoothVigente ->
+                                    "Firebase: esperando medici\u00f3n vigente"
 
                                 sincronizandoSensores ->
                                     "Firebase: sincronizando..."
@@ -5445,6 +7380,9 @@ fun PantallaInicio(
                             },
                             color = when {
                                 !conectado -> ROJO
+
+                                lecturaWifiVisual != null -> VERDE
+
                                 errorSincronizacionFirebase != null -> ROJO
 
                                 controlPermitido &&
@@ -5478,6 +7416,7 @@ fun PantallaInicio(
                         if (
                             bluetoothConectado &&
                             !medicionBluetoothDisponible &&
+                            lecturaWifiVisual == null &&
                             errorSensoresBluetooth == null
                         ) {
                             Text(
@@ -5499,6 +7438,30 @@ fun PantallaInicio(
                         // ETAPA 03.6.8.3 - ALERTAS TERMICAS BLUETOOTH
                         // INVERNADERO IoT - VERSION 7.28.1
 
+                        // V7.32.61 - SEGURIDAD VISUAL
+
+                        // V7.32.73 - RESTRICCION VISUAL BLUETOOTH
+                        val activacionesBluetoothSeguras =
+                            modoComunicacionHibrida !=
+                                ComunicacionHibrida.Modo.WIFI &&
+                            recuperacionBluetoothCompletada &&
+                            !resultadoVentiladorIncierto &&
+                            !resultadoBombaIncierto &&
+                            comandoVentiladorPendiente == null &&
+                            comandoBombaPendiente == null &&
+                            gestorWifi.recuperacionSeguraParaControl(
+                                uidActual
+                            )
+
+                        val apagadoVentiladorDisponible =
+                            controlPermitido &&
+                            bluetoothConectado &&
+                            gestorBluetooth.conectado() &&
+                            !(
+                                comandoVentiladorPendiente != null &&
+                                estadoVentiladorSolicitado == false
+                            )
+
                         val ventiladorDisponibleAlerta =
                             bluetoothConectado &&
                             comunicacionArduinoActiva &&
@@ -5509,19 +7472,27 @@ fun PantallaInicio(
                             controlPermitido &&
                             ventiladorDisponibleAlerta &&
                             (
-                                cantidadAuditoriasPendientes < 100 ||
-                                ventiladorBluetooth == true
+                                (
+                                    activacionesBluetoothSeguras &&
+                                    cantidadAuditoriasPendientes < 100
+                                ) ||
+                                (
+                                    ventiladorBluetooth == true &&
+                                    apagadoVentiladorDisponible
+                                )
                             )
 
                         AlertaTemperatura(
-                            temperatura = temperaturaMonitoreo,
-                            estado = estadoAlerta,
+                            temperatura = temperaturaVisual.takeIf { lecturaMonitoreoVigente },
+                            estado = estadoAlertaVisual,
                             ventilador =
-                                ventiladorBluetooth == true,
+                                lecturaWifiVisual?.ventilador
+                                    ?: (ventiladorBluetooth == true),
                             ventiladorDisponible =
-                                ventiladorDisponibleAlerta,
+                                lecturaWifiVisual != null ||
+                                    ventiladorDisponibleAlerta,
                             puedeControlar =
-                                controlDisponibleAlerta,
+                                lecturaBluetoothVigente && controlDisponibleAlerta,
                             limites = limites
                         )
 
@@ -5544,8 +7515,12 @@ fun PantallaInicio(
                             estadoFisicoDisponible &&
                             !comandoEnProceso &&
                             (
-                                cantidadAuditoriasPendientes < 100 ||
-                                ventiladorBluetooth == true
+                                if (ventiladorBluetooth == true) {
+                                    apagadoVentiladorDisponible
+                                } else {
+                                    activacionesBluetoothSeguras &&
+                                    cantidadAuditoriasPendientes < 100
+                                }
                             )
 
                         Spacer(Modifier.height(18.dp))
@@ -5582,7 +7557,7 @@ fun PantallaInicio(
                                     ) {
 
                                         Text(
-                                            "Ventilador",
+                                            "Bluetooth - Arduino",
                                             fontWeight = FontWeight.Bold,
                                             style =
                                                 MaterialTheme.typography.titleMedium
@@ -5625,21 +7600,222 @@ fun PantallaInicio(
                                         )
                                     }
 
-                                    Switch(
-                                        checked =
-                                            estadoFisicoDisponible &&
-                                            ventiladorBluetooth == true,
-                                        enabled =
-                                            controlFisicoHabilitado,
-                                        colors =
-                                            SwitchDefaults.colors(
-                                                checkedTrackColor = VERDE
-                                            ),
-                                        onCheckedChange = { encender ->
+                                    // V7.32.74 - VENTILADOR BLUETOOTH PETCARE
+                                }
 
+                                Spacer(Modifier.height(12.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp)
+                                ) {
+
+                                    BotonColorAnimado(
+                                        texto = "Encender",
+                                        color = VERDE,
+                                        compacto = true,
+                                        modifier = Modifier.weight(1f),
+
+                                        enabled =
+                                            controlFisicoHabilitado &&
+                                            ventiladorBluetooth == false,
+
+                                        onClick = {
                                             enviarComandoVentilador(
-                                                encender
+                                                encender = true,
+                                                modoActivacion =
+                                                    ComunicacionHibrida.Modo.BLUETOOTH
                                             )
+                                        }
+                                    )
+
+                                    BotonColorAnimado(
+                                        texto = "Apagar",
+                                        color = ROJO,
+                                        compacto = true,
+                                        modifier = Modifier.weight(1f),
+
+                                        enabled =
+                                            controlFisicoHabilitado &&
+                                            ventiladorBluetooth == true,
+
+                                        onClick = {
+                                            enviarComandoVentilador(
+                                                encender = false,
+                                                canalDetencion =
+                                                    ComunicacionHibrida.Canal.BLUETOOTH
+                                            )
+                                        }
+                                    )
+                                }
+
+                                // V7.32.73 - VENTILADOR UNIFICADO
+                                // V7.32.74 - VENTILADOR WIFI PETCARE
+
+                                Spacer(Modifier.height(12.dp))
+
+                                Text(
+                                    text = "Wi-Fi - ESP32",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+
+                                val datosVentiladorWifiVisual = telemetriaWifiValidada
+
+                                // V7.32.73 - DISPONIBILIDAD WIFI INDEPENDIENTE
+
+                                val activarVentiladorWifiDisponible =
+                                    controlPermitido &&
+                                    !publicacionWifiEnCurso &&
+                                    datosVentiladorWifiVisual != null &&
+                                    seleccionarCanalActivacion(
+                                        ComunicacionHibrida.Modo.WIFI
+                                    ) == ComunicacionHibrida.Canal.WIFI
+
+                                val detenerVentiladorWifiDisponible =
+                                    controlPermitido &&
+                                    !publicacionWifiEnCurso &&
+                                    datosVentiladorWifiVisual != null &&
+                                    seleccionarCanalDetencionWifi() ==
+                                        ComunicacionHibrida.Canal.WIFI
+
+                                Text(
+                                    text = when (
+                                        datosVentiladorWifiVisual?.ventilador
+                                    ) {
+                                        true -> "ENCENDIDO"
+                                        false -> "APAGADO"
+                                        null -> "ESTADO NO DISPONIBLE"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+
+                                Spacer(Modifier.height(8.dp))
+
+                                Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp)
+) {
+    BotonColorAnimado(
+    texto = "Encender",
+    color = VERDE,
+    compacto = true,
+    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    enabled =
+                                        activarVentiladorWifiDisponible &&
+                                            datosVentiladorWifiVisual?.ventilador == false,
+    onClick = {
+                                        if (
+                                            seleccionarCanalActivacion(ComunicacionHibrida.Modo.WIFI) ==
+                                                ComunicacionHibrida.Canal.WIFI
+                                        ) {
+                                            enviarComandoVentilador(
+                                                encender = true,
+                                                modoActivacion =
+                                                    ComunicacionHibrida.Modo.WIFI
+                                            )
+                                        } else {
+                                            errorActuadorWifi =
+                                                "Control WiFi no disponible."
+                                        }
+                                    }
+)
+
+    BotonColorAnimado(
+    texto = "Apagar",
+    color = ROJO,
+    compacto = true,
+    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    enabled =
+                                        detenerVentiladorWifiDisponible &&
+                                            datosVentiladorWifiVisual?.ventilador == true,
+    onClick = {
+                                        enviarComandoVentilador(
+                                            encender = false,
+                                            canalDetencion =
+                                                ComunicacionHibrida.Canal.WIFI
+                                        )
+                                    }
+)
+}
+
+                                if (!activarVentiladorWifiDisponible && !detenerVentiladorWifiDisponible) {
+                                    Text(
+                                        text = "Control Wi-Fi no disponible.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Spacer(Modifier.height(12.dp))
+Text(
+                                    text = "Seguimiento de órdenes Wi-Fi",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+
+                                val estadoOrdenWifiVisual =
+                                    when {
+                                        errorActuadorWifi != null ->
+                                            errorActuadorWifi.orEmpty()
+
+                                        publicacionWifiEnCurso ->
+                                            "Publicación en proceso"
+
+                                        confirmacionActuadorWifi != null ->
+                                            "Resultado: " +
+                                                confirmacionActuadorWifi?.resultado?.name +
+                                                if (estadoActuadorWifiVerificado) {
+                                                    " - Estado informado verificado"
+                                                } else {
+                                                    " - Estado actual no corroborado"
+                                                }
+
+                                        comandoWifiPublicado ->
+                                            "Publicada. Esperando confirmación"
+
+                                        else ->
+                                            "Sin órdenes registradas en esta sesión"
+                                    }
+
+                                Text(
+                                    text = estadoOrdenWifiVisual,
+                                    color =
+                                        if (errorActuadorWifi != null) {
+                                            ROJO
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+
+                                if (publicacionWifiEnCurso) {
+
+                                    Spacer(Modifier.height(6.dp))
+
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+
+                                Spacer(Modifier.height(8.dp))
+
+                                if (
+                                    apagadoVentiladorDisponible &&
+                                    (
+                                        resultadoVentiladorIncierto ||
+                                        comandoEnProceso ||
+                                        !estadoFisicoDisponible
+                                    )
+                                ) {
+
+                                    Spacer(Modifier.height(8.dp))
+
+                                    BotonColorAnimado(
+                                        texto = "Apagar ventilador Bluetooth",
+                                        color = ROJO,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            enviarComandoVentilador(false)
                                         }
                                     )
                                 }
@@ -5802,25 +7978,18 @@ fun PantallaInicio(
 
                                     Spacer(Modifier.height(10.dp))
 
-                                    Button(
+                                    BotonColorAnimado(
+                                        texto = "Reintentar sincronización",
+                                        color = AZUL,
                                         modifier = Modifier.fillMaxWidth(),
                                         enabled =
                                             conectado &&
                                             !sincronizandoVentilador &&
                                             cantidadAuditoriasPendientes > 0,
-                                        colors =
-                                            ButtonDefaults.buttonColors(
-                                                containerColor = AZUL
-                                            ),
                                         onClick = {
                                             reintentarAuditoriaVentilador()
                                         }
-                                    ) {
-
-                                        Text(
-                                            "Reintentar sincronización"
-                                        )
-                                    }
+                                    )
                                 }
 
                                 errorVentiladorBluetooth?.let { error ->
@@ -5868,6 +8037,7 @@ fun PantallaInicio(
 
                         val activarRiegoHabilitado =
                             controlPermitido &&
+                            activacionesBluetoothSeguras &&
                             estadoRiegoDisponible &&
                             bombaBluetooth == false &&
                             !comandoRiegoEnProceso &&
@@ -5878,7 +8048,9 @@ fun PantallaInicio(
                         val detenerRiegoHabilitado =
                             controlPermitido &&
                             bluetoothConectado &&
+                            gestorBluetooth.conectado() &&
                             (
+                                resultadoBombaIncierto ||
                                 bombaBluetooth != false ||
                                 ultimoEstadoBombaConfirmado == true ||
                                 (
@@ -5922,7 +8094,7 @@ fun PantallaInicio(
                             ) {
 
                                 Text(
-                                    "Bomba de agua",
+                                    "Bluetooth - Arduino",
                                     fontWeight = FontWeight.Bold,
                                     style =
                                         MaterialTheme.typography.titleMedium
@@ -5932,6 +8104,8 @@ fun PantallaInicio(
 
                                 Text(
                                     text = when {
+
+                                        
 
                                         !bluetoothConectado ->
                                             "SIN CONEXI\u00d3N"
@@ -5949,6 +8123,10 @@ fun PantallaInicio(
                                             "APAGADA"
                                     },
                                     color = when {
+
+                                        
+
+                                        
 
                                         !bluetoothConectado ->
                                             ROJO
@@ -5989,42 +8167,21 @@ fun PantallaInicio(
 
                                     listOf(5, 15, 30).forEach { segundos ->
 
-                                        Button(
+                                        BotonColorAnimado(
+                                            texto = "$segundos s",
+                                            color = AZUL,
+                                            compacto = true,
+                                            seleccionado =
+                                                duracionRiegoSeleccionada == segundos,
                                             modifier = Modifier.weight(1f),
                                             enabled =
                                                 controlPermitido &&
                                                 !comandoRiegoEnProceso &&
                                                 bombaBluetooth != true,
-                                            colors =
-                                                ButtonDefaults.buttonColors(
-                                                    containerColor =
-                                                        if (
-                                                            duracionRiegoSeleccionada ==
-                                                            segundos
-                                                        ) {
-                                                            AZUL
-                                                        } else {
-                                                            MaterialTheme
-                                                                .colorScheme
-                                                                .surfaceVariant
-                                                        },
-                                                    contentColor =
-                                                        if (
-                                                            duracionRiegoSeleccionada ==
-                                                            segundos
-                                                        ) {
-                                                            Color.White
-                                                        } else {
-                                                            AZUL
-                                                        }
-                                                ),
                                             onClick = {
-                                                duracionRiegoSeleccionada =
-                                                    segundos
+                                                duracionRiegoSeleccionada = segundos
                                             }
-                                        ) {
-                                            Text("$segundos s")
-                                        }
+                                        )
                                     }
                                 }
 
@@ -6120,39 +8277,170 @@ fun PantallaInicio(
 
                                 Spacer(Modifier.height(14.dp))
 
-                                Button(
-                                    modifier = Modifier.fillMaxWidth(),
+                                Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp)
+) {
+    BotonColorAnimado(
+    texto = "Activar",
+    color = VERDE,
+    compacto = true,
+    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     enabled = activarRiegoHabilitado,
-                                    colors =
-                                        ButtonDefaults.buttonColors(
-                                            containerColor = VERDE
-                                        ),
-                                    onClick = {
+    onClick = {
                                         enviarComandoBomba(
                                             duracionRiegoSeleccionada
                                         )
                                     }
-                                ) {
+)
 
-                                    Text("Activar riego")
-                                }
+    BotonColorAnimado(
+    texto = "Detener",
+    color = ROJO,
+    compacto = true,
+    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    enabled = detenerRiegoHabilitado,
+    onClick = {
+                                        enviarComandoBomba(0)
+                                    }
+)
+}
+
+                                // V7.32.73 - RIEGO UNIFICADO
+                                // V7.32.74 - RIEGO PETCARE
+
+                                Spacer(Modifier.height(14.dp))
+
+                                Text(
+                                    text = "Wi-Fi - ESP32",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+
+                                Text(
+                                    text = "Controlador: " + dispositivoWifiId,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+
+                                val datosBombaWifiVisual = telemetriaWifiValidada
+
+                                // V7.32.73 - DISPONIBILIDAD WIFI INDEPENDIENTE
+
+                                val activarBombaWifiDisponible =
+                                    controlPermitido &&
+                                    !publicacionWifiEnCurso &&
+                                    datosBombaWifiVisual != null &&
+                                    seleccionarCanalActivacion(
+                                        ComunicacionHibrida.Modo.WIFI
+                                    ) == ComunicacionHibrida.Canal.WIFI
+
+                                val detenerBombaWifiDisponible =
+                                    controlPermitido &&
+                                    !publicacionWifiEnCurso &&
+                                    datosBombaWifiVisual != null &&
+                                    seleccionarCanalDetencionWifi() ==
+                                        ComunicacionHibrida.Canal.WIFI
+
+                                Text(
+                                    text = when (
+                                        datosBombaWifiVisual?.bomba
+                                    ) {
+                                        true ->
+                                            "ESP32: riego activo - " +
+                                                datosBombaWifiVisual?.segundosRiego +
+                                                " segundos informados"
+
+                                        false ->
+                                            "ESP32: riego detenido"
+
+                                        null ->
+                                            "ESP32: estado no disponible"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
 
                                 Spacer(Modifier.height(8.dp))
 
-                                Button(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    enabled = detenerRiegoHabilitado,
-                                    colors =
-                                        ButtonDefaults.buttonColors(
-                                            containerColor = ROJO
-                                        ),
-                                    onClick = {
-                                        enviarComandoBomba(0)
-                                    }
-                                ) {
+                                Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp)
+) {
+    BotonColorAnimado(
+    texto = "Activar",
+    color = VERDE,
+    compacto = true,
+    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    enabled =
+                                        activarBombaWifiDisponible &&
+                                            datosBombaWifiVisual?.bomba == false &&
+                                            datosBombaWifiVisual?.segundosRiego == 0 &&
+                                            duracionRiegoSeleccionada in
+                                                ProtocoloIoT.RIEGO_MIN_SEGUNDOS..
+                                                    ProtocoloIoT.RIEGO_MAX_SEGUNDOS,
+    onClick = {
 
-                                    Text("Detener riego")
+                                        val datos = telemetriaWifiRecibida
+
+                                        if (
+                                            seleccionarCanalActivacion(ComunicacionHibrida.Modo.WIFI) ==
+                                                ComunicacionHibrida.Canal.WIFI &&
+                                            controlPermitido &&
+                                            conexionWifiSupervisada &&
+                                            telemetriaWifiVigente &&
+                                            datos != null &&
+                                            datos.esValida() &&
+                                            datos.dispositivoId == dispositivoWifiId &&
+                                            gestorWifi.telemetriaWifiVigente(
+                                                dispositivoWifiId
+                                            ) &&
+                                            !datos.bomba &&
+                                            datos.segundosRiego == 0 &&
+                                            duracionRiegoSeleccionada in
+                                                ProtocoloIoT.RIEGO_MIN_SEGUNDOS..
+                                                    ProtocoloIoT.RIEGO_MAX_SEGUNDOS
+                                        ) {
+
+                                            solicitarActuadorWifi(
+                                                actuador =
+                                                    ProtocoloWifiIoT.Actuador.PUMP,
+                                                valor =
+                                                    duracionRiegoSeleccionada
+                                            )
+
+                                        } else {
+
+                                            errorActuadorWifi =
+                                                "Condiciones de riego Wi-Fi no verificables."
+                                        }
+                                    }
+)
+
+    BotonColorAnimado(
+    texto = "Detener",
+    color = ROJO,
+    compacto = true,
+    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    enabled =
+                                        detenerBombaWifiDisponible &&
+                                            datosBombaWifiVisual?.bomba == true,
+    onClick = {
+                                        enviarComandoBomba(
+                                            segundos = 0,
+                                            canalDetencion =
+                                                ComunicacionHibrida.Canal.WIFI
+                                        )
+                                    }
+)
+}
+
+                                if (!activarBombaWifiDisponible && !detenerBombaWifiDisponible) {
+                                    Text(
+                                        text = "Control de riego Wi-Fi no disponible.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
+
+                                Spacer(Modifier.height(8.dp))
 
                                 if (comandoRiegoEnProceso) {
 
@@ -6289,23 +8577,18 @@ fun PantallaInicio(
 
                                     Spacer(Modifier.height(10.dp))
 
-                                    Button(
+                                    BotonColorAnimado(
+                                        texto = "Reintentar sincronización",
+                                        color = AZUL,
                                         modifier = Modifier.fillMaxWidth(),
                                         enabled =
                                             conectado &&
                                             !sincronizandoRiego &&
                                             cantidadAuditoriasRiegoPendientes > 0,
-                                        colors =
-                                            ButtonDefaults.buttonColors(
-                                                containerColor = AZUL
-                                            ),
                                         onClick = {
                                             reintentarAuditoriaRiego()
                                         }
-                                    ) {
-
-                                        Text("Reintentar sincronizaci\u00f3n")
-                                    }
+                                    )
                                 }
 
                                 errorBombaBluetooth?.let { error ->
@@ -6396,12 +8679,66 @@ fun PantallaInicio(
 
                         Spacer(Modifier.height(18.dp))
 
-                        Text(
-                            "Control físico mediante Bluetooth. Firebase almacena estados y auditoría.",
-                            style =
-                                MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center
-                        )
+                                                // V7.32.73 - VERSION DINAMICA
+
+                        val contextoVersion =
+                            androidx.compose.ui.platform.LocalContext.current
+
+                        val versionAplicacion =
+                            remember(contextoVersion) {
+                                runCatching {
+                                    contextoVersion.packageManager
+                                        .getPackageInfo(
+                                            contextoVersion.packageName,
+                                            0
+                                        )
+                                        .versionName
+                                }.getOrNull() ?: "No disponible"
+                            }
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment =
+                                Alignment.CenterHorizontally
+                        ) {
+
+                            Text(
+                                "Sistema de comunicaci\u00f3n h\u00edbrida",
+                                color = AZUL,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+
+                            Spacer(Modifier.height(6.dp))
+
+                            Text(
+                                "Monitoreo mediante Bluetooth y Wi-Fi. " +
+                                    "Control Wi-Fi en fase de validaci\u00f3n.",
+                                style =
+                                    MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            Text(
+                                text = "Versi\u00f3n $versionAplicacion",
+                                color = AZUL,
+                                fontWeight = FontWeight.Bold,
+                                style =
+                                    MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center
+                            )
+
+                            Spacer(Modifier.height(4.dp))
+
+                            Text(
+                                "Invernadero IoT",
+                                style =
+                                    MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                        }
 
                         Spacer(Modifier.height(12.dp))
                     }
@@ -7578,37 +9915,16 @@ private fun PantallaHistorial(
                 val seleccionado =
                     pestana == opcion.first
 
-                OutlinedButton(
+                BotonColorAnimado(
+                    texto = opcion.second,
+                    color = AZUL,
+                    modifier = Modifier.weight(1f),
+                    compacto = true,
+                    seleccionado = seleccionado,
                     onClick = {
                         pestana = opcion.first
-                    },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(
-                        horizontal = 3.dp,
-                        vertical = 8.dp
-                    ),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor =
-                            if (seleccionado) {
-                                AZUL.copy(alpha = 0.12f)
-                            } else {
-                                Color.Transparent
-                            }
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (seleccionado) AZUL
-                        else Color.LightGray
-                    )
-                ) {
-
-                    Text(
-                        opcion.second,
-                        style =
-                            MaterialTheme.typography.labelSmall,
-                        color = AZUL
-                    )
-                }
+                    }
+                )
             }
         }
 
