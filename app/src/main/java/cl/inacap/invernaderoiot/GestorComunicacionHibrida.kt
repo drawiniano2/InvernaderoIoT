@@ -16,7 +16,7 @@ internal class GestorComunicacionHibrida(
 ) {
 
     // V7.32.51 - SEGURIDAD GLOBAL HIBRIDA
-    private val controlWifiHabilitado = false
+    private val controlWifiHabilitado = true
 
     // V7.32.54 - COORDINACION DE COMANDOS WIFI
 

@@ -1903,7 +1903,31 @@ fun PantallaInicio(
     // =================================================
 
     // V7.32.45 - VINCULACION PASIVA ESP32
-    val dispositivoWifiId = "esp32_invernadero_01"
+    // U3.02.7.5.5.2 - ALMACEN DE ENLACE ESP32
+    val almacenEnlaceEsp32 = remember(contextoBluetooth) {
+        AlmacenEnlaceEsp32(
+            contextoBluetooth.applicationContext
+        )
+    }
+
+    // U3.02.7.5.5.8 - IDENTIFICADOR DINAMICO ESP32
+
+    var dispositivoEsp32Guardado by remember(uidActual, rol) {
+        mutableStateOf(
+            if (almacenEnlaceEsp32.configurado(uidActual)) {
+                almacenEnlaceEsp32.obtener(uidActual)
+            } else {
+                "esp32_invernadero_01"
+            }
+        )
+    }
+
+    val dispositivoWifiId =
+        if (rol == "administrador") {
+            dispositivoEsp32Guardado.orEmpty()
+        } else {
+            "esp32_invernadero_01"
+        }
 
     var telemetriaWifiRecibida by remember(
         uidActual,
@@ -2073,6 +2097,12 @@ fun PantallaInicio(
         ultimaComunicacionWifiMs = null
 
         fun sesionRecepcionValida(): Boolean {
+
+            // U3.02.7.5.5.3 - VALIDACION ESP32
+            if (!ProtocoloWifiIoT.identificadorValido(dispositivoWifiId)) {
+                return false
+            }
+
             return conexionWifiSupervisada &&
                 authHibrida.currentUser?.uid == uidActual &&
                 rol in ROLES_PERMITIDOS &&
@@ -2092,6 +2122,7 @@ fun PantallaInicio(
 
         var recepcionVigente = true
         var ultimoIntentoRecepcionMs: Long? = null
+        var inicioIndisponibilidadWifiMs: Long? = null
 
         fun iniciarRecepcionSupervisada() {
             if (!recepcionVigente || !sesionRecepcionValida()) {
@@ -2161,12 +2192,29 @@ fun PantallaInicio(
                 val ultimoIntento =
                     ultimoIntentoRecepcionMs
 
-                if (
-                    !telemetriaWifiVigente &&
-                    ultimoIntento != null &&
-                    ahora - ultimoIntento >= 10000L
-                ) {
-                    iniciarRecepcionSupervisada()
+                // U3.02.7.5.8.25 - RECUPERACION ESTABLE WIFI
+                if (telemetriaWifiVigente) {
+                    inicioIndisponibilidadWifiMs = null
+                } else {
+                    if (inicioIndisponibilidadWifiMs == null) {
+                        inicioIndisponibilidadWifiMs = ahora
+                    }
+
+                    val inicioFallo = inicioIndisponibilidadWifiMs
+
+                    if (
+                        ahora - inicioFallo >= 10000L &&
+                        ultimoIntento != null &&
+                        ahora - ultimoIntento >= 10000L
+                    ) {
+                        android.util.Log.w(
+                            "IOT_DIAG_WIFI",
+                            "Reinicio por indisponibilidad continua."
+                        )
+
+                        inicioIndisponibilidadWifiMs = ahora
+                        iniciarRecepcionSupervisada()
+                    }
                 }
 
                 kotlinx.coroutines.delay(500L)
@@ -3284,6 +3332,75 @@ fun PantallaInicio(
     }
 
 
+    // U3.02.7.5.6.1 - GESTION SEGURA DEL ENLACE ESP32
+
+    fun cambiarEnlaceEsp32(
+        nuevoDispositivo: String?
+    ): String {
+
+        if (rol != "administrador") {
+            return "Operacion no autorizada."
+        }
+
+        if (
+            nuevoDispositivo != null &&
+            !ProtocoloWifiIoT.identificadorValido(nuevoDispositivo)
+        ) {
+            return "Identificador ESP32 invalido."
+        }
+
+        if (
+            !recuperacionBluetoothCompletada ||
+            resultadoVentiladorIncierto ||
+            resultadoBombaIncierto ||
+            comandoVentiladorPendiente != null ||
+            comandoBombaPendiente != null ||
+            publicacionWifiEnCurso
+        ) {
+            return "Existen operaciones pendientes o inciertas."
+        }
+
+        if (
+            bluetoothConectado ||
+            gestorBluetooth.conectado()
+        ) {
+            return "Desconecte Bluetooth antes de cambiar el ESP32."
+        }
+
+        if (
+            !gestorWifi.puedeCambiarDispositivoEsp32(
+                uid = uidActual,
+                rol = rol,
+                dispositivoActual = dispositivoWifiId
+            )
+        ) {
+            return "Cambio bloqueado. Verifique conexion y actuadores apagados."
+        }
+
+        val guardado = if (nuevoDispositivo == null) {
+            almacenEnlaceEsp32.eliminar(uidActual)
+        } else {
+            almacenEnlaceEsp32.guardar(
+                uidActual,
+                nuevoDispositivo
+            )
+        }
+
+        if (!guardado) {
+            return "No fue posible guardar el cambio."
+        }
+
+        gestorWifi.detenerRecepcion()
+
+        dispositivoEsp32Guardado = nuevoDispositivo
+
+        return if (nuevoDispositivo == null) {
+            "ESP32 desenlazado correctamente."
+        } else {
+            "ESP32 enlazado. Verificando telemetria..."
+        }
+    }
+
     fun seleccionarCanalActivacion(
         modo: ComunicacionHibrida.Modo =
             ComunicacionHibrida.Modo.AUTOMATICO
@@ -3299,6 +3416,14 @@ fun PantallaInicio(
                     ComunicacionHibrida.Modo.AUTOMATICO &&
                 modoComunicacionHibrida != modo
             )
+        ) {
+            return ComunicacionHibrida.Canal.NINGUNO
+        }
+
+        // U3.02.7.5.5.5 - ACTIVACION WIFI
+        if (
+            modo == ComunicacionHibrida.Modo.WIFI &&
+            !ProtocoloWifiIoT.identificadorValido(dispositivoWifiId)
         ) {
             return ComunicacionHibrida.Canal.NINGUNO
         }
@@ -3344,6 +3469,11 @@ fun PantallaInicio(
 
     fun seleccionarCanalDetencionWifi():
         ComunicacionHibrida.Canal {
+
+        // U3.02.7.5.5.5 - DETENCION WIFI
+        if (!ProtocoloWifiIoT.identificadorValido(dispositivoWifiId)) {
+            return ComunicacionHibrida.Canal.NINGUNO
+        }
 
         return gestorHibrido.seleccionarCanalParaDetencion(
             uid = uidActual,
@@ -3409,6 +3539,12 @@ fun PantallaInicio(
 
         if (!valorPermitido) {
             onError("Valor de actuador no permitido.")
+            return
+        }
+
+        // U3.02.7.5.5.5 - ENVIO WIFI
+        if (!ProtocoloWifiIoT.identificadorValido(dispositivoWifiId)) {
+            onError("No existe un ESP32 enlazado.")
             return
         }
 
@@ -3536,7 +3672,6 @@ fun PantallaInicio(
             gestorWifi.ahoraServidorMs() ?: return false
 
         if (
-            datos.fecha > ahora ||
             ahora - datos.fecha >=
                 ProtocoloWifiIoT.TIEMPO_SIN_COMUNICACION_MS
         ) {
@@ -6586,6 +6721,230 @@ fun PantallaInicio(
                                     bluetoothConectado &&
                                         comunicacionArduinoActiva
 
+                                // U3.02.7.4.3 - BUSCADOR VISUAL ESP32
+
+                                if (rol == "administrador") {
+
+                                    var buscandoEsp32 by remember(uidActual, rol) {
+                                        mutableStateOf(false)
+                                    }
+
+                                    var dispositivosEncontrados by remember(uidActual, rol) {
+                                        mutableStateOf<List<WifiManagerIoT.DispositivoEsp32Encontrado>>(
+                                            emptyList()
+                                        )
+                                    }
+
+                                    var mensajeBusquedaEsp32 by remember(uidActual, rol) {
+                                        mutableStateOf("Presione buscar dispositivos.")
+                                    }
+
+                                    val disponibilidadEsp32 = remember(uidActual, rol) {
+                                        mutableStateMapOf<String, WifiManagerIoT.DisponibilidadEsp32>()
+                                    }
+
+                                    DisposableEffect(uidActual, rol, gestorWifi) {
+                                        onDispose {
+                                            gestorWifi.cancelarBusquedaEsp32()
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color(0xFFF1F4F9))
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+
+                                        Text(
+                                            text = "CONFIGURACION WI-FI ESP32",
+                                            color = AZUL,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+
+                                        BotonColorAnimado(
+                                            texto = if (buscandoEsp32) {
+                                                "BUSCANDO ESP32..."
+                                            } else {
+                                                "BUSCAR DISPOSITIVOS ESP32"
+                                            },
+                                            color = AZUL,
+                                            enabled = conectado && !buscandoEsp32,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+
+                                                buscandoEsp32 = true
+                                                dispositivosEncontrados = emptyList()
+                                                disponibilidadEsp32.clear()
+                                                mensajeBusquedaEsp32 = "Consultando Firebase..."
+
+                                                gestorWifi.buscarDispositivosEsp32(
+                                                    uid = uidActual,
+                                                    rol = rol,
+                                                    onResultado = { encontrados ->
+
+                                                        buscandoEsp32 = false
+                                                        dispositivosEncontrados = encontrados
+
+                                                        mensajeBusquedaEsp32 =
+                                                            "Dispositivos encontrados: ${encontrados.size}"
+
+                                                        encontrados.forEach { dispositivo ->
+
+                                                            gestorWifi.consultarDisponibilidadEsp32(
+                                                                uid = uidActual,
+                                                                dispositivoId = dispositivo.dispositivoId,
+                                                                onResultado = { estado ->
+                                                                    disponibilidadEsp32[dispositivo.dispositivoId] = estado
+                                                                }
+                                                            )
+                                                        }
+                                                    },
+                                                    onError = { mensaje ->
+                                                        buscandoEsp32 = false
+                                                        mensajeBusquedaEsp32 = mensaje
+                                                    }
+                                                )
+                                            }
+                                        )
+
+                                        Text(
+                                            text = mensajeBusquedaEsp32,
+                                            color = AZUL,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+
+    // U3.02.7.5.6.2 - ESTADO DEL ENLACE
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "ESTADO DEL ENLACE ESP32",
+            color = AZUL,
+            fontWeight = FontWeight.Bold
+        )
+
+        Text(
+            text = if (dispositivoWifiId.isNotBlank()) {
+                "ESP32 seleccionado: $dispositivoWifiId"
+            } else {
+                "Sin dispositivo enlazado"
+            },
+            color = if (dispositivoWifiId.isNotBlank()) {
+                VERDE
+            } else {
+                ROJO
+            }
+        )
+
+        if (dispositivoWifiId.isNotBlank()) {
+
+            BotonColorAnimado(
+                texto = "DESENLAZAR DISPOSITIVO",
+                color = ROJO,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = conectado &&
+                    !buscandoEsp32 &&
+                    !publicacionWifiEnCurso,
+                onClick = {
+                    mensajeBusquedaEsp32 =
+                        cambiarEnlaceEsp32(null)
+                }
+            )
+        }
+    }
+
+                                        dispositivosEncontrados.forEach { dispositivo ->
+
+    // U3.02.7.5.6.2 - BOTON ENLAZAR
+
+    val esDispositivoSeleccionado =
+        dispositivoWifiId == dispositivo.dispositivoId
+
+    BotonColorAnimado(
+        texto = if (esDispositivoSeleccionado) {
+            "DISPOSITIVO ENLAZADO"
+        } else {
+            "ENLAZAR DISPOSITIVO"
+        },
+        color = VERDE,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = conectado &&
+            !buscandoEsp32 &&
+            !publicacionWifiEnCurso &&
+            !esDispositivoSeleccionado &&
+            disponibilidadEsp32[dispositivo.dispositivoId] ==
+                WifiManagerIoT.DisponibilidadEsp32.DISPONIBLE,
+        onClick = {
+            mensajeBusquedaEsp32 =
+                cambiarEnlaceEsp32(
+                    dispositivo.dispositivoId
+                )
+        }
+    )
+
+                                            val estado =
+                                                disponibilidadEsp32[dispositivo.dispositivoId]
+
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color.White)
+                                                    .padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+
+                                                Text(
+                                                    text = dispositivo.nombre,
+                                                    color = AZUL,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+
+                                                Text(
+                                                    text = dispositivo.dispositivoId,
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+
+                                                Text(
+                                                    text = when (estado) {
+                                                        WifiManagerIoT.DisponibilidadEsp32.DISPONIBLE ->
+                                                            "Disponible al consultar"
+
+                                                        WifiManagerIoT.DisponibilidadEsp32.FUERA_DE_LINEA ->
+                                                            "Fuera de linea"
+
+                                                        WifiManagerIoT.DisponibilidadEsp32.NO_VERIFICADO ->
+                                                            "Estado no verificado"
+
+                                                        null ->
+                                                            "Verificando disponibilidad..."
+                                                    },
+                                                    color = when (estado) {
+                                                        WifiManagerIoT.DisponibilidadEsp32.DISPONIBLE ->
+                                                            VERDE
+
+                                                        WifiManagerIoT.DisponibilidadEsp32.FUERA_DE_LINEA ->
+                                                            ROJO
+
+                                                        else -> AZUL
+                                                    },
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 val wifiActivoPanel = telemetriaWifiValidada != null
 
                                 Row(
@@ -8322,6 +8681,132 @@ Text(
                                 )
 
                                 val datosBombaWifiVisual = telemetriaWifiValidada
+
+                                // U3.02.7.5.8.40.9.2 - CONTADOR VISUAL SINCRONIZADO
+                                var segundosWifiVisuales by remember(
+                                    dispositivoWifiId,
+                                    datosBombaWifiVisual?.fecha,
+                                    datosBombaWifiVisual?.bomba,
+                                    datosBombaWifiVisual?.segundosRiego
+                                ) {
+                                    mutableStateOf(datosBombaWifiVisual?.segundosRiego)
+                                }
+
+                                LaunchedEffect(
+                                    dispositivoWifiId,
+                                    datosBombaWifiVisual?.fecha,
+                                    datosBombaWifiVisual?.bomba,
+                                    datosBombaWifiVisual?.segundosRiego
+                                ) {
+                                    val datos = datosBombaWifiVisual
+
+                                    if (datos == null) {
+                                        segundosWifiVisuales = null
+                                        return@LaunchedEffect
+                                    }
+
+                                    if (!datos.bomba) {
+                                        segundosWifiVisuales = 0
+                                        return@LaunchedEffect
+                                    }
+
+                                    val segundosIniciales = datos.segundosRiego
+                                    val inicio = android.os.SystemClock.elapsedRealtime()
+
+                                    while (true) {
+                                        val transcurridos = (
+                                            (android.os.SystemClock.elapsedRealtime() - inicio)
+                                                / 1000L
+                                        ).toInt()
+
+                                        segundosWifiVisuales =
+                                            (segundosIniciales - transcurridos).coerceAtLeast(0)
+
+                                        if (segundosWifiVisuales == 0) {
+                                            break
+                                        }
+
+                                        kotlinx.coroutines.delay(100L)
+                                    }
+                                }
+
+                                // U3.02.7.5.8.18 - TEMPORIZADOR WIFI
+
+                                Spacer(Modifier.height(12.dp))
+
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor =
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalAlignment =
+                                            Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            "TIEMPO RESTANTE WI-FI",
+                                            color = AZUL,
+                                            fontWeight = FontWeight.Bold,
+                                            style =
+                                                MaterialTheme.typography.bodySmall
+                                        )
+
+                                        Spacer(Modifier.height(6.dp))
+
+                                        Text(
+                                            text =
+                                                segundosWifiVisuales?.let {
+                                                    String.format(
+                                                        java.util.Locale.ROOT,
+                                                        "%02d:%02d",
+                                                        it / 60,
+                                                        it % 60
+                                                    )
+                                                } ?: "--:--",
+                                            color = AZUL,
+                                            fontWeight = FontWeight.Bold,
+                                            style =
+                                                MaterialTheme.typography.headlineLarge
+                                        )
+
+                                        Spacer(Modifier.height(8.dp))
+
+                                        Text(
+                                            text = when (
+                                                datosBombaWifiVisual?.bomba
+                                            ) {
+                                                true -> if (segundosWifiVisuales == 0)
+                                                    "Esperando confirmacion de apagado"
+                                                else "Riego activo"
+                                                false -> "Riego detenido"
+                                                null -> "Esperando telemetria ESP32"
+                                            },
+                                            color = when (
+                                                datosBombaWifiVisual?.bomba
+                                            ) {
+                                                true -> VERDE
+                                                null -> ROJO
+                                                else -> AZUL
+                                            },
+                                            style =
+                                                MaterialTheme.typography.bodySmall
+                                        )
+
+                                        Text(
+                                            "Origen: ESP32 - Tiempo estimado",
+                                            style =
+                                                MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+
+
 
                                 // V7.32.73 - DISPONIBILIDAD WIFI INDEPENDIENTE
 

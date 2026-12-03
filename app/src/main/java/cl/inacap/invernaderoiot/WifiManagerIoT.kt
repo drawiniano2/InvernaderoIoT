@@ -101,7 +101,7 @@ class WifiManagerIoT private constructor(
 
     // Bloqueo temporal hasta integrar la eliminacion
     // segura y la reconciliacion persistente.
-    private val persistenciaOperativa = false
+    private val persistenciaOperativa = true
 
     private val verificadorConfirmacionWifi =
         VerificadorConfirmacionWifi()
@@ -140,6 +140,244 @@ class WifiManagerIoT private constructor(
 
     private var uidTelemetria: String? = null
 
+    // =================================================
+    // U3.02.7.3 - BUSQUEDA DE DISPOSITIVOS ESP32
+    // =================================================
+
+    data class DispositivoEsp32Encontrado(
+        val dispositivoId: String,
+        val nombre: String,
+        val versionProtocolo: Long
+    )
+
+    private var generacionBusquedaEsp32 = 0L
+
+    fun buscarDispositivosEsp32(
+        uid: String,
+        rol: String,
+        onResultado: (List<DispositivoEsp32Encontrado>) -> Unit,
+        onError: (String) -> Unit
+    ) {
+
+        exigirHiloPrincipalWifi()
+
+        val busqueda = ++generacionBusquedaEsp32
+
+        if (
+            rol != "administrador" ||
+            !sesionWifiVigente(uid)
+        ) {
+            onError("Busqueda no autorizada.")
+            return
+        }
+
+        if (!conexionFirebaseDisponible()) {
+            onError("Firebase no disponible.")
+            return
+        }
+
+        val ciclo = generacionSesionWifi
+
+        fun contextoVigente(): Boolean {
+            return busqueda == generacionBusquedaEsp32 &&
+                correspondeSesionWifi(uid, ciclo)
+        }
+
+        database.reference
+            .child(ProtocoloWifiIoT.RAIZ)
+            .child(ProtocoloWifiIoT.NODO_DISPOSITIVOS)
+            .get()
+            .addOnCompleteListener { tarea ->
+
+                if (!contextoVigente()) {
+                    return@addOnCompleteListener
+                }
+
+                if (
+                    !tarea.isSuccessful ||
+                    !conexionFirebaseDisponible()
+                ) {
+                    onError("No fue posible consultar los ESP32.")
+                    return@addOnCompleteListener
+                }
+
+                val snapshot = tarea.result
+
+                if (snapshot == null) {
+                    onError("Respuesta de dispositivos no disponible.")
+                    return@addOnCompleteListener
+                }
+
+                val dispositivos = snapshot.children.mapNotNull { nodo ->
+
+                    val id = nodo.key
+                        ?: return@mapNotNull null
+
+                    val nombre = nodo.child("nombre").value
+                        as? String ?: return@mapNotNull null
+
+                    val activo = nodo.child("activo").value
+                        as? Boolean ?: return@mapNotNull null
+
+                    val version = nodo.child("versionProtocolo").value
+                        as? Long ?: return@mapNotNull null
+
+                    if (
+                        !ProtocoloWifiIoT.identificadorValido(id) ||
+                        nombre.isBlank() ||
+                        nombre.length > 100 ||
+                        !activo ||
+                        version != ProtocoloWifiIoT.VERSION_PROTOCOLO.toLong()
+                    ) {
+                        return@mapNotNull null
+                    }
+
+                    DispositivoEsp32Encontrado(
+                        dispositivoId = id,
+                        nombre = nombre,
+                        versionProtocolo = version
+                    )
+
+                }.sortedBy { it.nombre.lowercase() }
+
+                onResultado(dispositivos)
+            }
+    }
+
+    // U3.02.7.3.4 - DISPONIBILIDAD INDIVIDUAL ESP32
+
+    enum class DisponibilidadEsp32 {
+        DISPONIBLE,
+        FUERA_DE_LINEA,
+        NO_VERIFICADO
+    }
+
+    fun consultarDisponibilidadEsp32(
+        uid: String,
+        dispositivoId: String,
+        onResultado: (DisponibilidadEsp32) -> Unit
+    ) {
+
+        exigirHiloPrincipalWifi()
+
+        if (
+            !sesionWifiVigente(uid) ||
+            !conexionFirebaseDisponible() ||
+            !ProtocoloWifiIoT.identificadorValido(dispositivoId)
+        ) {
+            onResultado(DisponibilidadEsp32.NO_VERIFICADO)
+            return
+        }
+
+        val ciclo = generacionSesionWifi
+        val busqueda = generacionBusquedaEsp32
+
+        database.reference
+            .child(ProtocoloWifiIoT.RAIZ)
+            .child(ProtocoloWifiIoT.NODO_ESTADO)
+            .child(dispositivoId)
+            .get()
+            .addOnCompleteListener { tarea ->
+
+                if (
+                    !correspondeSesionWifi(uid, ciclo) ||
+                    busqueda != generacionBusquedaEsp32
+                ) {
+                    return@addOnCompleteListener
+                }
+
+                if (
+                    !tarea.isSuccessful ||
+                    !conexionFirebaseDisponible()
+                ) {
+                    onResultado(DisponibilidadEsp32.NO_VERIFICADO)
+                    return@addOnCompleteListener
+                }
+
+                val snapshot = tarea.result
+
+                val estado = snapshot?.let {
+                    interpretarEstadoEsp32(it, dispositivoId)
+                }
+
+                val ahora = ahoraServidorMs()
+
+                if (estado == null || ahora == null) {
+                    onResultado(DisponibilidadEsp32.NO_VERIFICADO)
+                    return@addOnCompleteListener
+                }
+
+                if (estado.fecha - ahora > toleranciaTelemetriaWifiMs) {
+                    onResultado(DisponibilidadEsp32.NO_VERIFICADO)
+                    return@addOnCompleteListener
+                }
+
+                val edad =
+                    (ahora - estado.fecha).coerceAtLeast(0L)
+
+                val disponible =
+                    estado.conectado &&
+                    edad < ProtocoloWifiIoT.TIEMPO_SIN_COMUNICACION_MS
+
+                onResultado(
+                    if (disponible) {
+                        DisponibilidadEsp32.DISPONIBLE
+                    } else {
+                        DisponibilidadEsp32.FUERA_DE_LINEA
+                    }
+                )
+            }
+    }
+
+    // U3.02.7.5.3 - PROTECCION DEL CAMBIO DE ESP32
+    fun puedeCambiarDispositivoEsp32(
+        uid: String,
+        rol: String,
+        dispositivoActual: String
+    ): Boolean {
+
+        exigirHiloPrincipalWifi()
+
+        if (
+            rol != "administrador" ||
+            !sesionWifiVigente(uid) ||
+            !conexionFirebaseDisponible() ||
+            !persistenciaOperativa ||
+            !recuperacionLocalCompletada ||
+            recuperacionLocalEnCurso ||
+            almacenamientoEnCurso ||
+            almacenamientoBloqueado ||
+            envioEnCurso ||
+            existeComandoPendiente() ||
+            existeResultadoIncierto()
+        ) {
+            return false
+        }
+
+        if (dispositivoActual.isBlank()) {
+            return true
+        }
+
+        if (
+            !telemetriaWifiVigente(dispositivoActual) ||
+            !estadoEsp32Vigente(dispositivoActual)
+        ) {
+            return false
+        }
+
+        val datos = ultimaTelemetriaWifi ?: return false
+
+        return datos.dispositivoId == dispositivoActual &&
+            !datos.ventilador &&
+            !datos.bomba &&
+            datos.segundosRiego == 0
+    }
+
+    fun cancelarBusquedaEsp32() {
+        exigirHiloPrincipalWifi()
+        generacionBusquedaEsp32 += 1L
+    }
+
     private fun invalidarTelemetriaWifi() {
 
         ultimaTelemetriaWifi = null
@@ -163,11 +401,11 @@ class WifiManagerIoT private constructor(
         val ahora = ahoraServidorMs()
             ?: return false
 
-        if (datos.fecha > ahora) {
+        if (datos.fecha - ahora > toleranciaTelemetriaWifiMs) {
             return false
         }
 
-        val edad = ahora - datos.fecha
+        val edad = (ahora - datos.fecha).coerceAtLeast(0L)
 
         if (
             edad >= ProtocoloWifiIoT.TIEMPO_SIN_COMUNICACION_MS
@@ -229,7 +467,7 @@ class WifiManagerIoT private constructor(
         val ahora = ahoraServidorMs()
             ?: return false
 
-        if (ahora < datos.fecha) {
+        if (datos.fecha - ahora > toleranciaTelemetriaWifiMs) {
             return false
         }
 
@@ -328,6 +566,22 @@ class WifiManagerIoT private constructor(
                 }
 
                 if (!registrarTelemetriaVigente(datos, uid)) {
+
+                    // U3 - DUPLICADO IDENTICO SIN RENOVAR VIGENCIA
+                    if (
+                        ultimaTelemetriaWifi == datos &&
+                        uidTelemetria == uid &&
+                        telemetriaWifiVigente(dispositivoId)
+                    ) {
+                        onTelemetria(datos)
+                        return
+                    }
+
+                    android.util.Log.w(
+                        "IOT_DIAG_WIFI",
+                        "Lectura rechazada. EdadMs=" +
+                            ahoraServidorMs()?.let { it - datos.fecha }
+                    )
 
                     onError(
                         "Telemetria WiFi no vigente " +
@@ -890,7 +1144,7 @@ class WifiManagerIoT private constructor(
             confirmacion.comandoId != comando.id ||
             confirmacion.dispositivoId != comando.dispositivoId ||
             confirmacion.fecha < comando.fecha ||
-            confirmacion.fecha > ahoraVerificado
+            confirmacion.fecha - ahoraVerificado > toleranciaTelemetriaWifiMs
         ) {
 
             marcarComandoIncierto()
@@ -2249,6 +2503,9 @@ class WifiManagerIoT private constructor(
             sesionWifiVigente(uid)
     }
 
+    // U3.02.7.5.8.4 - TOLERANCIA TEMPORAL EXPERIMENTAL
+    private val toleranciaTelemetriaWifiMs = 250L
+
     fun ahoraServidorMs(): Long? {
 
         exigirHiloPrincipalWifi()
@@ -2539,11 +2796,11 @@ class WifiManagerIoT private constructor(
         val ahora = ahoraServidorMs()
             ?: return false
 
-        if (estado.fecha > ahora) {
+        if (estado.fecha - ahora > toleranciaTelemetriaWifiMs) {
             return false
         }
 
-        val edad = ahora - estado.fecha
+        val edad = (ahora - estado.fecha).coerceAtLeast(0L)
 
         if (
             edad >=
@@ -2609,7 +2866,7 @@ class WifiManagerIoT private constructor(
         val ahora = ahoraServidorMs()
             ?: return false
 
-        if (ahora < estado.fecha) {
+        if (estado.fecha - ahora > toleranciaTelemetriaWifiMs) {
             return false
         }
 
