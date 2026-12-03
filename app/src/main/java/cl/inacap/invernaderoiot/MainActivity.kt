@@ -6674,7 +6674,7 @@ fun PantallaInicio(
                                 ) {
                                     listOf(
                                         ComunicacionHibrida.Modo.AUTOMATICO to
-                                            "Automático",
+                                            "Auto",
 
                                         ComunicacionHibrida.Modo.BLUETOOTH to
                                             "Bluetooth",
@@ -6759,7 +6759,7 @@ fun PantallaInicio(
                                     ) {
 
                                         Text(
-                                            text = "CONFIGURACION WI-FI ESP32",
+                                            text = "Conexión Wi-Fi - ESP32",
                                             color = AZUL,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.titleMedium
@@ -6769,9 +6769,10 @@ fun PantallaInicio(
                                             texto = if (buscandoEsp32) {
                                                 "BUSCANDO ESP32..."
                                             } else {
-                                                "BUSCAR DISPOSITIVOS ESP32"
+                                                "BUSCAR ESP32"
                                             },
                                             color = AZUL,
+                                            compacto = true,
                                             enabled = conectado && !buscandoEsp32,
                                             modifier = Modifier.fillMaxWidth(),
                                             onClick = {
@@ -6817,80 +6818,66 @@ fun PantallaInicio(
                                             style = MaterialTheme.typography.bodySmall
                                         )
 
-    // U3.02.7.5.6.2 - ESTADO DEL ENLACE
+                                        // AJUSTE.UI.03 - TARJETAS ESP32 INTEGRADAS
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "ESTADO DEL ENLACE ESP32",
-            color = AZUL,
-            fontWeight = FontWeight.Bold
-        )
+                                        if (
+                                            dispositivoWifiId.isNotBlank() &&
+                                            dispositivosEncontrados.none {
+                                                it.dispositivoId == dispositivoWifiId
+                                            }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color.White)
+                                                    .padding(10.dp),
+                                                verticalArrangement =
+                                                    Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Dispositivo enlazado",
+                                                    color = VERDE,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.bodyMedium
+                                                )
 
-        Text(
-            text = if (dispositivoWifiId.isNotBlank()) {
-                "ESP32 seleccionado: $dispositivoWifiId"
-            } else {
-                "Sin dispositivo enlazado"
-            },
-            color = if (dispositivoWifiId.isNotBlank()) {
-                VERDE
-            } else {
-                ROJO
-            }
-        )
+                                                Text(
+                                                    text = dispositivoWifiId,
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
 
-        if (dispositivoWifiId.isNotBlank()) {
+                                                BotonColorAnimado(
+                                                    texto = "DESENLAZAR",
+                                                    color = ROJO,
+                                                    compacto = true,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    enabled = conectado &&
+                                                        !buscandoEsp32 &&
+                                                        !publicacionWifiEnCurso,
+                                                    onClick = {
+                                                        mensajeBusquedaEsp32 =
+                                                            cambiarEnlaceEsp32(null)
+                                                    }
+                                                )
+                                            }
+                                        }
 
-            BotonColorAnimado(
-                texto = "DESENLAZAR DISPOSITIVO",
-                color = ROJO,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = conectado &&
-                    !buscandoEsp32 &&
-                    !publicacionWifiEnCurso,
-                onClick = {
-                    mensajeBusquedaEsp32 =
-                        cambiarEnlaceEsp32(null)
-                }
-            )
-        }
-    }
+                                        if (
+                                            dispositivoWifiId.isBlank() &&
+                                            dispositivosEncontrados.isEmpty()
+                                        ) {
+                                            Text(
+                                                text = "Sin dispositivo enlazado",
+                                                color = AZUL,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
 
                                         dispositivosEncontrados.forEach { dispositivo ->
 
-    // U3.02.7.5.6.2 - BOTON ENLAZAR
-
-    val esDispositivoSeleccionado =
-        dispositivoWifiId == dispositivo.dispositivoId
-
-    BotonColorAnimado(
-        texto = if (esDispositivoSeleccionado) {
-            "DISPOSITIVO ENLAZADO"
-        } else {
-            "ENLAZAR DISPOSITIVO"
-        },
-        color = VERDE,
-        modifier = Modifier.fillMaxWidth(),
-        enabled = conectado &&
-            !buscandoEsp32 &&
-            !publicacionWifiEnCurso &&
-            !esDispositivoSeleccionado &&
-            disponibilidadEsp32[dispositivo.dispositivoId] ==
-                WifiManagerIoT.DisponibilidadEsp32.DISPONIBLE,
-        onClick = {
-            mensajeBusquedaEsp32 =
-                cambiarEnlaceEsp32(
-                    dispositivo.dispositivoId
-                )
-        }
-    )
+                                            val esDispositivoSeleccionado =
+                                                dispositivoWifiId == dispositivo.dispositivoId
 
                                             val estado =
                                                 disponibilidadEsp32[dispositivo.dispositivoId]
@@ -6900,14 +6887,15 @@ fun PantallaInicio(
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(Color.White)
-                                                    .padding(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                                    .padding(10.dp),
+                                                verticalArrangement =
+                                                    Arrangement.spacedBy(6.dp)
                                             ) {
-
                                                 Text(
                                                     text = dispositivo.nombre,
                                                     color = AZUL,
-                                                    fontWeight = FontWeight.Bold
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.bodyMedium
                                                 )
 
                                                 Text(
@@ -6921,7 +6909,7 @@ fun PantallaInicio(
                                                             "Disponible al consultar"
 
                                                         WifiManagerIoT.DisponibilidadEsp32.FUERA_DE_LINEA ->
-                                                            "Fuera de linea"
+                                                            "Fuera de l\u00ednea"
 
                                                         WifiManagerIoT.DisponibilidadEsp32.NO_VERIFICADO ->
                                                             "Estado no verificado"
@@ -6938,8 +6926,51 @@ fun PantallaInicio(
 
                                                         else -> AZUL
                                                     },
-                                                    fontWeight = FontWeight.Medium
+                                                    fontWeight = FontWeight.Medium,
+                                                    style = MaterialTheme.typography.bodySmall
                                                 )
+
+                                                if (esDispositivoSeleccionado) {
+                                                    Text(
+                                                        text = "Dispositivo enlazado",
+                                                        color = VERDE,
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.bodySmall
+                                                    )
+
+                                                    BotonColorAnimado(
+                                                        texto = "DESENLAZAR",
+                                                        color = ROJO,
+                                                        compacto = true,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        enabled = conectado &&
+                                                            !buscandoEsp32 &&
+                                                            !publicacionWifiEnCurso,
+                                                        onClick = {
+                                                            mensajeBusquedaEsp32 =
+                                                                cambiarEnlaceEsp32(null)
+                                                        }
+                                                    )
+                                                } else {
+                                                    BotonColorAnimado(
+                                                        texto = "ENLAZAR DISPOSITIVO",
+                                                        color = VERDE,
+                                                        compacto = true,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        enabled = conectado &&
+                                                            !buscandoEsp32 &&
+                                                            !publicacionWifiEnCurso &&
+                                                            !esDispositivoSeleccionado &&
+                                                            disponibilidadEsp32[dispositivo.dispositivoId] ==
+                                                                WifiManagerIoT.DisponibilidadEsp32.DISPONIBLE,
+                                                        onClick = {
+                                                            mensajeBusquedaEsp32 =
+                                                                cambiarEnlaceEsp32(
+                                                                    dispositivo.dispositivoId
+                                                                )
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -7000,7 +7031,7 @@ fun PantallaInicio(
                                                     "Esperando Arduino"
 
                                                 else ->
-                                                    "Desconectado"
+                                                    "Sin conexión"
                                             },
                                             textAlign = TextAlign.Center,
                                             style = MaterialTheme.typography.bodySmall
