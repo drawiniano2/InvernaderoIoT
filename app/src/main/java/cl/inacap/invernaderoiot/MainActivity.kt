@@ -6721,6 +6721,16 @@ fun PantallaInicio(
                                     bluetoothConectado &&
                                         comunicacionArduinoActiva
 
+                                // V7.33.16 - ESP32 LOCAL EXPERIMENTAL
+                                if (rol == "administrador" &&
+                                    android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE and
+                                    androidx.compose.ui.platform.LocalContext.current.applicationInfo.flags != 0
+                                ) {
+                                    key(uidActual, rol) {
+                                        PanelEsp32Local()
+                                    }
+                                }
+
                                 // U3.02.7.4.3 - BUSCADOR VISUAL ESP32
 
                                 if (rol == "administrador") {
